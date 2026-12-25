@@ -21,9 +21,12 @@ pub(super) fn best<'a>(
     builds: &'a [Build],
     query: &ResolveQuery,
 ) -> Result<Vec<&'a Build>> {
-    let builds = builds
-        .iter()
-        .filter(|build| has_version(build, &query.version) && runs_on_sdk(build, query.target_sdk));
+    let is_latest = query.version == VersionQuery::Latest;
+    let builds = builds.iter().filter(|build| {
+        has_version(build, &query.version)
+            && (build.is_suggested || !is_latest)
+            && runs_on_sdk(build, query.target_sdk)
+    });
     let mut builds = builds.peekable();
     if builds.peek().is_none() {
         return Err(Error::VersionNotFound {

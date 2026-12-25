@@ -4,7 +4,7 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::fmt;
+use std::{fmt, slice};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use serde::Deserialize;
@@ -52,6 +52,7 @@ pub(super) struct File {
 #[derive(Deserialize)]
 pub(super) struct IndexV1 {
     repo: RepoV1,
+    apps: Vec<AppV1>,
     /// The builds with the suggested signer come first.
     packages: HashMap<String, Vec<PackageV1>>,
 }
@@ -59,6 +60,13 @@ pub(super) struct IndexV1 {
 #[derive(Deserialize)]
 struct RepoV1 {
     timestamp: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppV1 {
+    package_name: String,
+    suggested_version_code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -105,9 +113,13 @@ struct MetadataV2 {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct VersionV2 {
     file: File,
     manifest: ManifestV2,
+    /// Empty if the version is stable.
+    #[serde(default)]
+    release_channels: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -120,8 +132,7 @@ struct ManifestV2 {
     #[serde(default)]
     uses_sdk: UsesSdkV2,
     max_sdk_version: Option<u32>,
-    #[serde(default)]
-    signer: SignerV2,
+    signer: Option<SignerV2>,
 }
 
 #[derive(Default, Deserialize)]
@@ -130,9 +141,12 @@ struct UsesSdkV2 {
     min_sdk_version: Option<u32>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SignerV2 {
     sha256: Vec<String>,
+    #[serde(default)]
+    has_multiple_signers: bool,
 }
 
 /// An APK in the repository.
@@ -147,6 +161,8 @@ pub(super) struct Build {
     /// Whether it has the signer that the repository suggests. It may offer the same version from
     /// the developer and from itself.
     pub(super) is_preferred: bool,
+    /// Whether it may be the latest version. See [`FDroid::resolve`](super::FDroid) for the rules.
+    pub(super) is_suggested: bool,
     pub(super) file: File,
 }
 
@@ -179,9 +195,12 @@ impl Index {
         }
         let index: IndexV2 = parse("index-v2.json", content)?;
         let packages = index.packages.into_iter().map(|(id, package)| {
-            let preferred = package.metadata.preferred_signer;
+            let preferred = package.metadata.preferred_signer.as_ref();
             let builds = package.versions.into_values().map(|version| {
                 let manifest = version.manifest;
+                let signer = manifest.signer.as_ref();
+                let signers = signer.map(|signer| &*signer.sha256);
+                let has_multiple_signers = signer.is_some_and(|signer| signer.has_multiple_signers);
                 Build {
                     version_code: manifest.version_code,
                     version_name: manifest.version_name,
@@ -189,8 +208,11 @@ impl Index {
                     min_sdk: manifest.uses_sdk.min_sdk_version,
                     max_sdk: manifest.max_sdk_version,
                     is_preferred: preferred
-                        .as_ref()
-                        .is_some_and(|preferred| manifest.signer.sha256.contains(preferred)),
+                        .zip(signers)
+                        .is_some_and(|(preferred, signers)| signers.contains(preferred)),
+                    is_suggested: version.release_channels.is_empty()
+                        && !has_multiple_signers
+                        && is_accepted(signers, preferred),
                     file: version.file,
                 }
             });
@@ -210,7 +232,13 @@ impl TryFrom<IndexV1> for Index {
     type Error = Error;
 
     fn try_from(index: IndexV1) -> Result<Self> {
+        let suggested = index.apps.into_iter().filter_map(|app| {
+            let code = app.suggested_version_code?.parse().ok()?;
+            Some((app.package_name, code))
+        });
+        let suggested: HashMap<String, i64> = suggested.collect();
         let packages = index.packages.into_iter().map(|(id, packages)| {
+            let suggested = suggested.get(&id);
             let preferred = packages.first().and_then(|first| first.signer.clone());
             let builds = packages.into_iter().map(|package| {
                 if package.hash_type != "sha256" {
@@ -226,6 +254,13 @@ impl TryFrom<IndexV1> for Index {
                     min_sdk: package.min_sdk_version,
                     max_sdk: package.max_sdk_version,
                     is_preferred: package.signer == preferred,
+                    // Newer ones are a beta. If the repository doesn't say which version it
+                    // suggests, F-Droid's client offers none at all, but this doesn't restrict them.
+                    is_suggested: suggested.is_none_or(|code| package.version_code <= *code)
+                        && is_accepted(
+                            package.signer.as_ref().map(slice::from_ref),
+                            preferred.as_ref(),
+                        ),
                     file: File {
                         name: package.apk_name,
                         sha256: Checksum::from_hex(ChecksumAlgorithm::Sha256, &package.hash)?,
@@ -237,6 +272,14 @@ impl TryFrom<IndexV1> for Index {
         });
         packages.collect::<Result<_>>().map(Self)
     }
+}
+
+/// Whether the signers of a build include the one that the repository suggests. Unknown ones are no
+/// reason to leave the build out.
+fn is_accepted(signers: Option<&[String]>, preferred: Option<&String>) -> bool {
+    signers
+        .zip(preferred)
+        .is_none_or(|(signers, preferred)| signers.contains(preferred))
 }
 
 /// Reads JSON. The message has no content of the file.

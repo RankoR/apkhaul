@@ -326,9 +326,13 @@ impl Store for FDroid {
     /// Finds the matching build with the highest `versionCode`. If the same version has builds for
     /// several of the requested ABIs, the preferred one wins.
     ///
-    /// Unlike F-Droid's own client, this doesn't leave out builds that the repository marks as a
-    /// beta, and the signer that the repository suggests only decides between builds with the same
-    /// `versionCode`.
+    /// The latest version is the one that F-Droid's own client offers to those who don't have the app
+    /// yet. That leaves out builds that the repository marks as a beta, and those from another signer
+    /// than the suggested one. To get such a build, request its version. The suggested signer then
+    /// only decides between builds with the same `versionCode`.
+    ///
+    /// There is one difference: if an index in the old format doesn't say which version it suggests,
+    /// the client offers none, and this takes the newest one from the suggested signer.
     async fn resolve(&self, app_id: &PackageId, query: &ResolveQuery) -> Result<ResolvedRelease> {
         let (address, builds) = self.builds(app_id).await?;
         let builds = select::best(app_id, builds, query)?;
