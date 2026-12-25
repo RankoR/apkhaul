@@ -21,7 +21,7 @@ Planned sources:
 
 ## Disclaimer
 
-This tool is intended for free apps, archival, security research, and compatibility testing. It does not bypass DRM, paywalls, or anti-bot protections. You are responsible for complying with the Terms of Service of each store you use.
+This tool is intended for free apps, archival, security research, and compatibility testing. It does not solve CAPTCHAs or bypass DRM or payment. For some stores, it sends the same requests as their own apps. You are responsible for complying with the Terms of Service of each store you use.
 
 ## License
 
