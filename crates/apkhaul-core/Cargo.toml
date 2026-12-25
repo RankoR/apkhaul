@@ -1,0 +1,11 @@
+[package]
+name = "apkhaul-core"
+description = "Library for downloading free Android packages from multiple stores"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

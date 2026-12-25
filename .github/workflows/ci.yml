@@ -18,47 +18,22 @@ env:
   RUSTDOCFLAGS: "-Dwarnings"
 
 jobs:
-  # The repository has no crate yet. Rust jobs start running on their own as
-  # soon as Cargo.toml appears; remove this job once it does.
-  detect:
-    name: Detect crate
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    outputs:
-      rust: ${{ steps.crate.outputs.rust }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: crate
-        run: |
-          if [ -f Cargo.toml ]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No Cargo.toml yet, Rust checks are skipped"
-          fi
-
   quality:
     name: Formatting, lint, and docs
-    needs: detect
-    if: needs.detect.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: rustup toolchain install # version and components from rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --all-features --locked
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo doc --workspace --all-features --no-deps --locked
 
   test:
     name: Test (${{ matrix.os }})
-    needs: detect
-    if: needs.detect.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -69,26 +44,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install # version and components from rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --all-features --locked
 
-  # The only check required by the ruleset on main. Add new jobs to `needs`.
+  # The only check required by the ruleset on main. Add new jobs to `needs` and
+  # to the comparison in the script.
   required:
     name: CI passed
-    needs: [detect, quality, test]
+    needs: [quality, test]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - env:
-          RUST: ${{ needs.detect.outputs.rust }}
-          DETECT: ${{ needs.detect.result }}
           QUALITY: ${{ needs.quality.result }}
           TEST: ${{ needs.test.result }}
         run: |
-          echo "crate=$RUST detect=$DETECT quality=$QUALITY test=$TEST"
-          [ "$DETECT" = success ] || exit 1
-          # Skipped jobs are acceptable only while there is no crate.
-          if [ "$RUST" = false ]; then expected=skipped; else expected=success; fi
-          [ "$QUALITY" = "$expected" ] && [ "$TEST" = "$expected" ]
+          echo "quality=$QUALITY test=$TEST"
+          [ "$QUALITY" = success ] && [ "$TEST" = success ]
