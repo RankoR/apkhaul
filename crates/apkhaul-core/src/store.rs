@@ -1,0 +1,46 @@
+//! The interface of a store adapter.
+
+use async_trait::async_trait;
+use serde::Serialize;
+
+use crate::Result;
+use crate::model::{PackageId, ResolveQuery, ResolvedRelease, TrustLevel, VersionInfo};
+
+#[cfg(test)]
+mod tests;
+
+/// What a store can do and how far it is trusted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct StoreCapabilities {
+    /// Highest trust level a release of the store can have.
+    pub max_trust_level: TrustLevel,
+    /// Whether [`Store::list_versions`] is supported.
+    pub list_versions: bool,
+    /// Whether a release can be requested by `versionName`.
+    pub version_name: bool,
+    /// Whether a release can be requested by `versionCode`.
+    pub version_code: bool,
+}
+
+/// A source of Android packages.
+///
+/// An operation or a query option that the store can't handle returns
+/// [`Error::Unsupported`](crate::Error::Unsupported) instead of an empty or approximate result.
+#[async_trait]
+pub trait Store: Send + Sync {
+    /// Stable name of the store on the command line, in the configuration, and in the output.
+    fn id(&self) -> &'static str;
+
+    /// What the store can do. The answer doesn't need a request.
+    fn capabilities(&self) -> StoreCapabilities;
+
+    /// Lists the versions of a package that match the query, the newest first.
+    async fn list_versions(
+        &self,
+        app_id: &PackageId,
+        query: &ResolveQuery,
+    ) -> Result<Vec<VersionInfo>>;
+
+    /// Finds the release that matches the query best and the files to download for it.
+    async fn resolve(&self, app_id: &PackageId, query: &ResolveQuery) -> Result<ResolvedRelease>;
+}

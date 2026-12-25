@@ -1,0 +1,175 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use super::ProxyUrl;
+use crate::{Error, Result};
+
+const ENV_PREFIX: &str = "APKHAUL_";
+
+/// Options from one place. An absent option leaves the decision to the layers below.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+pub struct ConfigLayer {
+    /// The `[network]` table.
+    pub network: NetworkLayer,
+    /// The `[stores.<id>]` tables.
+    pub stores: BTreeMap<String, StoreLayer>,
+}
+
+/// Options of the `[network]` table, see [`NetworkConfig`](super::NetworkConfig).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+#[expect(missing_docs, reason = "documented in NetworkConfig")]
+pub struct NetworkLayer {
+    pub proxy: Option<ProxyUrl>,
+    pub connect_timeout_secs: Option<NonZeroU64>,
+    pub read_timeout_secs: Option<NonZeroU64>,
+    pub user_agent: Option<String>,
+}
+
+/// Options of a `[stores.<id>]` table, see [`StoreConfig`](super::StoreConfig).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+#[expect(missing_docs, reason = "documented in StoreConfig")]
+pub struct StoreLayer {
+    pub proxy: Option<ProxyUrl>,
+}
+
+impl ConfigLayer {
+    /// Reads a layer from the text of a configuration file.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] if the text isn't TOML or has an unknown or malformed option.
+    pub fn from_toml(text: &str) -> Result<Self> {
+        parse_toml(text).map_err(Error::InvalidConfig)
+    }
+
+    pub(super) fn from_file(path: &Path) -> Result<Self> {
+        let text = std::fs::read(path).map_err(|source| Error::Io {
+            context: format!("can't read the configuration file {}", path.display()),
+            source,
+        })?;
+        String::from_utf8(text)
+            .map_err(|_| "the file isn't valid UTF-8".to_owned())
+            .and_then(|text| parse_toml(&text))
+            .map_err(|message| Error::InvalidConfig(format!("{}: {message}", path.display())))
+    }
+
+    /// Puts another layer on top of this one.
+    ///
+    /// A shared proxy in `upper` also replaces the proxies that this layer has for single stores.
+    /// Whoever passes a proxy on the command line expects all requests to go through it.
+    #[must_use]
+    pub fn overridden_by(mut self, upper: Self) -> Self {
+        if upper.network.proxy.is_some() {
+            for store in self.stores.values_mut() {
+                store.proxy = None;
+            }
+        }
+        self.network = NetworkLayer {
+            proxy: upper.network.proxy.or(self.network.proxy),
+            connect_timeout_secs: upper
+                .network
+                .connect_timeout_secs
+                .or(self.network.connect_timeout_secs),
+            read_timeout_secs: upper
+                .network
+                .read_timeout_secs
+                .or(self.network.read_timeout_secs),
+            user_agent: upper.network.user_agent.or(self.network.user_agent),
+        };
+        for (id, store) in upper.stores {
+            let lower = self.stores.entry(id).or_default();
+            lower.proxy = store.proxy.or(lower.proxy.take());
+        }
+        self
+    }
+}
+
+/// Reads the text without repeating any value in the message, because it may hold a credential.
+fn parse_toml(text: &str) -> Result<ConfigLayer, String> {
+    toml::from_str(text).map_err(|error: toml::de::Error| {
+        // Unlike `message`, the `Display` form also quotes the whole line.
+        let line = error
+            .span()
+            .and_then(|span| text.get(..span.start))
+            .map_or(1, |before| before.matches('\n').count() + 1);
+        format!("line {line}: {}", without_value(error.message()))
+    })
+}
+
+/// Shortens serde's `invalid type: string "…", expected a map` to `expected a map`.
+fn without_value(message: &str) -> &str {
+    if !message.starts_with("invalid type: ") && !message.starts_with("invalid value: ") {
+        return message;
+    }
+    // What follows the last match is ours: a value can only come before it.
+    message
+        .rfind(", expected ")
+        .map_or("invalid value", |at| &message[at + ", ".len()..])
+}
+
+/// What the `APKHAUL_` variables say.
+#[derive(Debug, Default)]
+pub(super) struct Environment {
+    pub(super) config_file: Option<PathBuf>,
+    pub(super) layer: ConfigLayer,
+}
+
+impl Environment {
+    /// Skips empty variables, the usual way to unset one in a container or a CI job.
+    pub(super) fn parse(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Result<Self> {
+        let mut env = Self::default();
+        for (name, value) in vars {
+            let Some(mut name) = name.into_string().ok().filter(|name| {
+                name.get(..ENV_PREFIX.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ENV_PREFIX))
+            }) else {
+                continue;
+            };
+            if value.is_empty() {
+                continue;
+            }
+            // Windows doesn't distinguish the case of variable names. Elsewhere a name in the wrong
+            // case is an unknown one.
+            if cfg!(windows) {
+                name.make_ascii_uppercase();
+            }
+            if name == "APKHAUL_CONFIG" {
+                env.config_file = Some(value.into());
+                continue;
+            }
+            let value = value
+                .to_str()
+                .ok_or_else(|| Error::InvalidConfig(format!("{name} is not valid Unicode")))?;
+            let network = &mut env.layer.network;
+            match name.as_str() {
+                "APKHAUL_PROXY" => network.proxy = Some(parse(&name, value)?),
+                "APKHAUL_CONNECT_TIMEOUT_SECS" => {
+                    network.connect_timeout_secs = Some(parse(&name, value)?);
+                }
+                "APKHAUL_READ_TIMEOUT_SECS" => {
+                    network.read_timeout_secs = Some(parse(&name, value)?);
+                }
+                "APKHAUL_USER_AGENT" => network.user_agent = Some(value.to_owned()),
+                _ => {
+                    return Err(Error::InvalidConfig(format!(
+                        "unknown environment variable {name}"
+                    )));
+                }
+            }
+        }
+        Ok(env)
+    }
+}
+
+fn parse<T: std::str::FromStr<Err: std::fmt::Display>>(name: &str, value: &str) -> Result<T> {
+    value
+        .parse()
+        .map_err(|error| Error::InvalidConfig(format!("{name}: {error}")))
+}
