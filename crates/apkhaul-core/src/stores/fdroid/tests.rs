@@ -45,10 +45,14 @@ impl Files {
 
     /// A repository that has only an index in the first format.
     fn v1(timestamp: u64, packages: &Value) -> Self {
+        Self::v1_with_apps(timestamp, &json!([]), packages)
+    }
+
+    fn v1_with_apps(timestamp: u64, apps: &Value, packages: &Value) -> Self {
         let index = json!({
             "repo": {"timestamp": timestamp, "version": 20002},
             "requests": {"install": [], "uninstall": []},
-            "apps": [],
+            "apps": apps,
             "packages": packages,
         });
         Self::default().with("index-v1.jar", signed("index-v1.json", &index, &[&P256]))
@@ -279,7 +283,7 @@ async fn index_v1_is_used_if_there_is_no_other() {
     };
     let old = store.resolve(&app(), &query).await.unwrap();
     assert_eq!(old.variants[0].abis, [Abi::Universal]);
-    for (sdk, versions, builds_of_latest) in [
+    for (sdk, versions, builds) in [
         (20, 1, 1),
         (21, 2, 1),
         (29, 2, 1),
@@ -294,8 +298,14 @@ async fn index_v1_is_used_if_there_is_no_other() {
         };
         let found = store.list_versions(&app(), &query).await.unwrap();
         assert_eq!(found.len(), versions, "API level {sdk}");
+        let query = ResolveQuery {
+            version: VersionQuery::VersionName("2.0".into()),
+            ..query
+        };
         let found = store.resolve(&app(), &query).await.unwrap();
-        assert_eq!(found.variants.len(), builds_of_latest, "API level {sdk}");
+        assert_eq!(found.variants.len(), builds, "API level {sdk}");
+        let best = found.variants[0].artifacts[0].name.as_deref();
+        assert_eq!(best, Some("app_22_bb.apk"), "API level {sdk}");
     }
     assert_eq!(repo.requested(), ["entry.jar", "index-v1.jar"]);
 }
