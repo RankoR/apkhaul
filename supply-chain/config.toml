@@ -1,0 +1,82 @@
+
+# cargo-vet config file
+
+[cargo-vet]
+version = "0.10"
+
+[imports.bytecode-alliance]
+url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
+
+[imports.google]
+url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
+
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
+[[exemptions.anstream]]
+version = "1.0.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.anstyle]]
+version = "1.0.15"
+criteria = "safe-to-deploy"
+
+[[exemptions.anstyle-parse]]
+version = "1.0.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.anstyle-query]]
+version = "1.1.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.anstyle-wincon]]
+version = "3.0.12"
+criteria = "safe-to-deploy"
+
+[[exemptions.clap]]
+version = "4.6.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.clap_builder]]
+version = "4.6.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.clap_derive]]
+version = "4.6.9"
+criteria = "safe-to-deploy"
+
+[[exemptions.clap_lex]]
+version = "1.1.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.colorchoice]]
+version = "1.0.6"
+criteria = "safe-to-deploy"
+
+[[exemptions.is_terminal_polyfill]]
+version = "1.70.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.once_cell_polyfill]]
+version = "1.70.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.proc-macro2]]
+version = "1.0.107"
+criteria = "safe-to-deploy"
+
+[[exemptions.syn]]
+version = "3.0.10"
+criteria = "safe-to-deploy"
+
+[[exemptions.unicode-ident]]
+version = "1.0.27"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-link]]
+version = "0.101.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.windows-sys]]
+version = "0.101.0"
+criteria = "safe-to-deploy"

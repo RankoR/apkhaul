@@ -100,9 +100,9 @@ Don't write endpoints, fields, or status codes from memory. Confirm them with a 
 - No `unwrap` or `expect` in library code outside tests. To silence a lint, use `#[expect(lint, reason = "...")]` on the smallest scope, or `#[allow(lint, reason = "...")]` if the lint fires only in some builds.
 - Comments give a reason or constraint the code can't show. Don't narrate the code or the change.
 - Before adding a crate, check whether `std` or an existing dependency is enough. Look up the current version and features on crates.io or docs.rs. TLS is rustls: ask before letting OpenSSL into the dependency tree, even transitively or behind a feature.
-- After a dependency change, run `cargo deny --workspace --all-features --locked check` if `deny.toml` exists, and `cargo vet` if `supply-chain/` exists, and commit what `cargo vet` updates there. Run `cargo vet` without `--locked`, because that flag skips fetching imported audits.
+- After a dependency change, run `cargo deny --workspace --all-features --locked check` and `cargo vet`, and commit what `cargo vet` updates in `supply-chain/`. Run `cargo vet` without `--locked`, because that flag skips fetching imported audits.
 - Don't run `cargo vet certify` unless the user asks: it records an audit under their name. Add an exemption for what is still unaudited and mention it in the PR. Ask before adding an advisory ignore, a license, or a source other than crates.io to `deny.toml`.
-- Pin GitHub Actions to a full commit SHA with a version comment, taking the SHA from the action's repository. Give each job the least permissions it needs.
+- Pin GitHub Actions to a full commit SHA with a version comment, taking the SHA from the action's repository. Give each job the least permissions it needs. After a workflow change, run `zizmor .github`.
 - `CI passed` is the only check `main` requires, so keep its name. Put every check a PR must pass in `ci.yml`, because `needs` can't reach other workflow files, and add its job both to `needs` and to the results the script compares. A job missing from the script can fail without blocking the merge.
 
 ## Code Review Rules
