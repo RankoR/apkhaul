@@ -174,6 +174,19 @@ pub(crate) fn describe(error: &dyn std::error::Error) -> String {
     message
 }
 
+/// Shortens serde's `invalid type: string "…", expected a map` to `expected a map`, because the value
+/// may be secret.
+pub(crate) fn without_value(message: &str) -> &str {
+    const WITH_VALUE: [&str; 3] = ["invalid type: ", "invalid value: ", "unknown variant `"];
+    if !WITH_VALUE.iter().any(|start| message.starts_with(start)) {
+        return message;
+    }
+    // What follows the last match is ours: a value can only come before it.
+    message
+        .rfind(", expected ")
+        .map_or("invalid value", |at| &message[at + ", ".len()..])
+}
+
 fn join(abis: &[Abi]) -> String {
     abis.iter()
         .map(|abi| abi.as_str())

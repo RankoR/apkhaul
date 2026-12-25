@@ -10,6 +10,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::json;
 use crate::model::{Abi, Checksum, ChecksumAlgorithm, DownloadUrl};
 use crate::{Error, Result};
 
@@ -193,7 +194,7 @@ impl Index {
                 actual,
             });
         }
-        let index: IndexV2 = parse("index-v2.json", content)?;
+        let index: IndexV2 = json::parse("index-v2.json", content)?;
         let packages = index.packages.into_iter().map(|(id, package)| {
             let preferred = package.metadata.preferred_signer.as_ref();
             let builds = package.versions.into_values().map(|version| {
@@ -280,12 +281,6 @@ fn is_accepted(signers: Option<&[String]>, preferred: Option<&String>) -> bool {
     signers
         .zip(preferred)
         .is_none_or(|(signers, preferred)| signers.contains(preferred))
-}
-
-/// Reads JSON. The message has no content of the file.
-pub(super) fn parse<T: DeserializeOwned>(name: &str, content: &[u8]) -> Result<T> {
-    serde_json::from_slice(content)
-        .map_err(|error| Error::Parse(format!("malformed {name}: {error}")))
 }
 
 /// Address of a file in the repository.
