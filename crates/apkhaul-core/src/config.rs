@@ -12,11 +12,18 @@
 //! | `stores.<id>.proxy` | | `network.proxy` |
 //! | `stores.<id>.max_concurrent_requests` | | 4 |
 //! | `stores.<id>.min_request_interval_ms` | | no pause |
+//! | `repositories.<id>.url` | | |
+//! | `repositories.<id>.fingerprint` | | |
+//! | `repositories.<id>.mirrors` | | none |
 //!
 //! The file is `apkhaul/config.toml` in `%APPDATA%` on Windows and in `$XDG_CONFIG_HOME` or
 //! `~/.config` elsewhere, unless `APKHAUL_CONFIG` or the caller names another one. A misspelled
 //! key, store, or `APKHAUL_` variable is an error, because ignoring one could mean, for example,
 //! connecting without the proxy.
+//!
+//! A table `repositories.<id>` adds an F-Droid repository as a store with this ID, which can then have
+//! a table in `stores` too. It needs the address and the fingerprint of the signing key. For a
+//! built-in repository, only the address and the mirrors can be changed.
 //!
 //! The proxy of a store beats the shared one of the same or a lower layer, but not that of a higher
 //! layer.
@@ -27,7 +34,7 @@ mod proxy;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
@@ -35,9 +42,10 @@ use std::path::{Path, PathBuf};
 use etcetera::BaseStrategy;
 use serde::Serialize;
 
+use crate::stores::fdroid::Repository;
 use crate::{Error, Result};
 
-pub use layer::{ConfigLayer, NetworkLayer, StoreLayer};
+pub use layer::{ConfigLayer, NetworkLayer, RepositoryLayer, StoreLayer};
 pub use proxy::{InvalidProxyUrl, ProxyUrl};
 
 // The compiler evaluates these `unwrap`s, so they can't panic at run time.
@@ -53,6 +61,9 @@ pub struct Config {
     pub network: NetworkConfig,
     /// Options of single stores by [`Store::id`](crate::store::Store::id).
     pub stores: BTreeMap<String, StoreConfig>,
+    /// F-Droid repositories that were added or changed, by the ID of the store. The complete list is
+    /// [`Repository::all`](crate::stores::fdroid::Repository::all).
+    pub repositories: BTreeMap<String, RepositoryLayer>,
 }
 
 /// Effective options shared by all requests.
@@ -113,12 +124,22 @@ impl Config {
             (None, None) => ConfigLayer::default(),
         };
         let config = Self::from(file.overridden_by(env.layer).overridden_by(cli));
-        let mut stores = config.stores.keys();
-        match stores.find(|id| !store_ids.contains(&id.as_str())) {
+        let repositories = Repository::all(&config)?;
+        let mut known: BTreeSet<_> = store_ids.iter().copied().collect();
+        known.extend(repositories.iter().map(Repository::id));
+        if let Some(id) = config.stores.keys().find(|id| !known.contains(id.as_str())) {
+            let known: Vec<_> = known.into_iter().collect();
+            return Err(Error::InvalidConfig(format!(
+                "unknown store {id:?}, expected one of {}",
+                known.join(", ")
+            )));
+        }
+        let is_store = |id: &str| store_ids.contains(&id);
+        let mut added = config.repositories.keys();
+        match added.find(|id| is_store(id) && Repository::built_in(id).is_none()) {
             None => Ok(config),
             Some(id) => Err(Error::InvalidConfig(format!(
-                "unknown store {id:?}, expected one of {}",
-                store_ids.join(", ")
+                "the store {id:?} isn't an F-Droid repository"
             ))),
         }
     }
@@ -136,7 +157,11 @@ impl Config {
 
 impl From<ConfigLayer> for Config {
     fn from(layer: ConfigLayer) -> Self {
-        let ConfigLayer { network, stores } = layer;
+        let ConfigLayer {
+            network,
+            stores,
+            repositories,
+        } = layer;
         Self {
             network: NetworkConfig {
                 proxy: network.proxy,
@@ -154,6 +179,7 @@ impl From<ConfigLayer> for Config {
                 .into_iter()
                 .map(|(id, store)| (id, store.into()))
                 .collect(),
+            repositories,
         }
     }
 }
@@ -180,6 +206,15 @@ impl Default for Config {
     fn default() -> Self {
         ConfigLayer::default().into()
     }
+}
+
+/// Directory for data that can be downloaded again: `apkhaul` in `%LOCALAPPDATA%` on Windows and in
+/// `$XDG_CACHE_HOME` or `~/.cache` elsewhere. `None` if the system doesn't say where the home
+/// directory is.
+#[must_use]
+pub fn default_cache_dir() -> Option<PathBuf> {
+    let directories = etcetera::choose_base_strategy().ok()?;
+    Some(directories.cache_dir().join("apkhaul"))
 }
 
 /// `None` if the system doesn't say where the home directory is.

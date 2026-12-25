@@ -3,9 +3,10 @@ use std::ffi::OsString;
 use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::ProxyUrl;
+use crate::model::DownloadUrl;
 use crate::{Error, Result};
 
 const ENV_PREFIX: &str = "APKHAUL_";
@@ -18,6 +19,8 @@ pub struct ConfigLayer {
     pub network: NetworkLayer,
     /// The `[stores.<id>]` tables.
     pub stores: BTreeMap<String, StoreLayer>,
+    /// The `[repositories.<id>]` tables.
+    pub repositories: BTreeMap<String, RepositoryLayer>,
 }
 
 /// Options of the `[network]` table, see [`NetworkConfig`](super::NetworkConfig).
@@ -39,6 +42,19 @@ pub struct StoreLayer {
     pub proxy: Option<ProxyUrl>,
     pub max_concurrent_requests: Option<NonZeroU16>,
     pub min_request_interval_ms: Option<NonZeroU32>,
+}
+
+/// Options of a `[repositories.<id>]` table: an F-Droid repository to add, or changes to a built-in
+/// one, see [`Repository`](crate::stores::fdroid::Repository).
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+pub struct RepositoryLayer {
+    /// Address of the repository. It ends with `/repo` in most cases.
+    pub url: Option<DownloadUrl>,
+    /// SHA-256 of the certificate that the index is signed with, in hexadecimal.
+    pub fingerprint: Option<String>,
+    /// Other addresses of the same repository, which are tried in this order if `url` fails.
+    pub mirrors: Option<Vec<DownloadUrl>>,
 }
 
 impl ConfigLayer {
@@ -95,6 +111,14 @@ impl ConfigLayer {
                 min_request_interval_ms: store
                     .min_request_interval_ms
                     .or(lower.min_request_interval_ms),
+            };
+        }
+        for (id, repository) in upper.repositories {
+            let lower = self.repositories.entry(id).or_default();
+            *lower = RepositoryLayer {
+                url: repository.url.or(lower.url.take()),
+                fingerprint: repository.fingerprint.or(lower.fingerprint.take()),
+                mirrors: repository.mirrors.or(lower.mirrors.take()),
             };
         }
         self

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use url::Url;
 
 use crate::{Error, Result};
@@ -10,7 +10,8 @@ use crate::{Error, Result};
 /// Stores sign these URLs, and the signature can be anywhere after the host. `Debug`, `Display`,
 /// and `Serialize` therefore show only the origin, and [`expose`](Self::expose) is the one way to
 /// get the whole URL.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Eq, PartialEq)]
+#[serde(try_from = "String")]
 pub struct DownloadUrl(Url);
 
 impl DownloadUrl {
@@ -32,6 +33,14 @@ impl DownloadUrl {
     #[must_use]
     pub const fn expose(&self) -> &Url {
         &self.0
+    }
+}
+
+impl TryFrom<String> for DownloadUrl {
+    type Error = Error;
+
+    fn try_from(url: String) -> Result<Self> {
+        Self::parse(&url)
     }
 }
 

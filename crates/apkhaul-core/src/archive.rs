@@ -6,6 +6,7 @@
 mod abis;
 mod bytes;
 mod file;
+mod jar;
 mod manifest;
 mod package;
 mod remote;
@@ -16,6 +17,7 @@ mod zip;
 mod tests;
 
 pub use abis::Abis;
+pub(crate) use jar::read_signed_jar;
 pub use package::{PackageInfo, inspect};
 pub use remote::remote_abis;
 

@@ -1,4 +1,4 @@
-//! JAR signing, known as APK Signature Scheme v1.
+//! JAR signing, known as APK Signature Scheme v1. F-Droid repositories sign their index with it.
 //!
 //! The checks follow `StrictJarVerifier` of the Android platform and `V1SchemeVerifier` of
 //! `apksigner`, whichever is stricter.
@@ -22,8 +22,8 @@ const MAX_SIGNERS: usize = 10;
 /// Most attributes in a section. Millions of short ones would take many times their length.
 const MAX_ATTRIBUTES: usize = 1000;
 
-pub(super) fn verify(apk: &Archive) -> Result<Signers> {
-    let unsigned = || invalid("the APK isn't signed");
+pub(in crate::archive) fn verify(apk: &Archive) -> Result<Signers> {
+    let unsigned = || invalid("the archive isn't signed");
     let manifest = apk.entry(MANIFEST).ok_or_else(unsigned)?;
     let manifest = apk.read(manifest, MAX_LEN)?;
     let blocks: Vec<_> = apk
@@ -32,7 +32,7 @@ pub(super) fn verify(apk: &Archive) -> Result<Signers> {
         .filter_map(|entry| Some((entry, signature_name(&entry.name)?)))
         .collect();
     if blocks.len() > MAX_SIGNERS {
-        return Err(invalid("the APK has too many signers"));
+        return Err(invalid("the archive has too many signers"));
     }
 
     let mut current = Vec::new();
@@ -75,7 +75,7 @@ fn verify_signature_file(apk: &Archive, signature_file: &[u8], manifest: &[u8]) 
         .any(|id| matches!(id.trim().parse(), Ok(2 | 3)))
     {
         return Err(invalid(
-            "the APK was signed with a later scheme too, but that signature is gone",
+            "the archive was signed with a later scheme too, but that signature is gone",
         ));
     }
     let (_, rest) = Attributes::read(manifest)?;
@@ -176,7 +176,7 @@ impl Expected<'_> {
             Ok(())
         } else {
             Err(invalid(format!(
-                "{what} was changed after the APK was signed"
+                "{what} was changed after the archive was signed"
             )))
         }
     }
@@ -292,7 +292,7 @@ fn verify_pkcs7<'a>(block: &'a [u8], content: &[u8]) -> Result<Certificate<'a>> 
     let scheme = scheme.filter(|((_, only), hash)| only.is_none_or(|only| only == *hash));
     let Some(((padding, _), hash)) = scheme else {
         return Err(Error::Unsupported(
-            "the signature algorithm of the APK".into(),
+            "the signature algorithm of the archive".into(),
         ));
     };
 

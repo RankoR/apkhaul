@@ -175,8 +175,8 @@ async fn serve(
         line: lines[0].trim_end_matches(" HTTP/1.1").to_owned(),
         headers: lines[1..]
             .iter()
-            .filter_map(|line| line.split_once(": "))
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.to_owned(), value.trim().to_owned()))
             .collect(),
     };
     let number = {
