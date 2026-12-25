@@ -81,6 +81,10 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install # version and components from rust-toolchain.toml
       - run: rustup target add "$CARGO_BUILD_TARGET"
+      # aws-lc-sys, which rustls needs, compiles C even for `cargo check`.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --all-features --locked
 

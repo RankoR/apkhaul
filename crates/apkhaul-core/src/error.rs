@@ -1,5 +1,6 @@
 //! The error type of the library.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::ser::{Serialize, SerializeStruct, Serializer};
@@ -45,7 +46,7 @@ pub enum Error {
         requested: Vec<Abi>,
     },
 
-    /// The store needs credentials, or it rejected the ones it got.
+    /// The store or the proxy needs credentials, or it rejected the ones it got.
     #[error("authentication required: {0}")]
     AuthRequired(String),
 
@@ -67,6 +68,15 @@ pub enum Error {
         expected: Checksum,
         /// Checksum of the file.
         actual: Checksum,
+    },
+
+    /// A file doesn't have the size it must have.
+    #[error("size mismatch: expected {expected} bytes, got {actual}")]
+    SizeMismatch {
+        /// Size the store named.
+        expected: u64,
+        /// Size of the file, or as much of it as was received before it became too large.
+        actual: u64,
     },
 
     /// A signature is invalid, or the file is signed by someone else.
@@ -91,6 +101,10 @@ pub enum Error {
         /// Underlying error. It must not contain the URL of the request.
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
+
+    /// The destination exists, and overwriting it wasn't requested.
+    #[error("{} already exists", .0.display())]
+    AlreadyExists(PathBuf),
 
     /// A local file operation failed.
     #[error("{context}")]
@@ -118,10 +132,12 @@ impl Error {
             Self::RateLimited { .. } => "rate_limited",
             Self::BlockedByAntiBot => "blocked_by_anti_bot",
             Self::ChecksumMismatch { .. } => "checksum_mismatch",
+            Self::SizeMismatch { .. } => "size_mismatch",
             Self::SignatureMismatch(_) => "signature_mismatch",
             Self::Unsupported(_) => "unsupported",
             Self::InvalidConfig(_) => "invalid_config",
             Self::Http { .. } => "http",
+            Self::AlreadyExists(_) => "already_exists",
             Self::Io { .. } => "io",
             Self::Parse(_) => "parse",
         }
@@ -130,17 +146,22 @@ impl Error {
 
 impl Serialize for Error {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut message = self.to_string();
-        let mut source = std::error::Error::source(self);
-        while let Some(error) = source {
-            message = format!("{message}: {error}");
-            source = error.source();
-        }
         let mut fields = serializer.serialize_struct("Error", 2)?;
         fields.serialize_field("kind", self.kind())?;
-        fields.serialize_field("message", &message)?;
+        fields.serialize_field("message", &describe(self))?;
         fields.end()
     }
+}
+
+/// Message of an error together with those of its sources.
+pub(crate) fn describe(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(error) = source {
+        message = format!("{message}: {error}");
+        source = error.source();
+    }
+    message
 }
 
 fn join(abis: &[Abi]) -> String {

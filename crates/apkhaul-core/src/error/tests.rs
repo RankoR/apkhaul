@@ -88,6 +88,14 @@ fn kinds_are_stable() {
             "checksum_mismatch",
         ),
         (
+            Error::SizeMismatch {
+                expected: 1,
+                actual: 2,
+            },
+            "size_mismatch",
+        ),
+        (Error::AlreadyExists("app.apk".into()), "already_exists"),
+        (
             Error::SignatureMismatch(String::new()),
             "signature_mismatch",
         ),

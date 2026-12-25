@@ -10,6 +10,8 @@
 //! | `network.read_timeout_secs` | `APKHAUL_READ_TIMEOUT_SECS` | 30 |
 //! | `network.user_agent` | `APKHAUL_USER_AGENT` | `apkhaul/<version>` |
 //! | `stores.<id>.proxy` | | `network.proxy` |
+//! | `stores.<id>.max_concurrent_requests` | | 4 |
+//! | `stores.<id>.min_request_interval_ms` | | no pause |
 //!
 //! The file is `apkhaul/config.toml` in `%APPDATA%` on Windows and in `$XDG_CONFIG_HOME` or
 //! `~/.config` elsewhere, unless `APKHAUL_CONFIG` or the caller names another one. A misspelled
@@ -27,7 +29,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use etcetera::BaseStrategy;
@@ -41,6 +43,7 @@ pub use proxy::{InvalidProxyUrl, ProxyUrl};
 // The compiler evaluates these `unwrap`s, so they can't panic at run time.
 const DEFAULT_CONNECT_TIMEOUT_SECS: NonZeroU64 = NonZeroU64::new(10).unwrap();
 const DEFAULT_READ_TIMEOUT_SECS: NonZeroU64 = NonZeroU64::new(30).unwrap();
+const DEFAULT_MAX_CONCURRENT_REQUESTS: NonZeroU16 = NonZeroU16::new(4).unwrap();
 const DEFAULT_USER_AGENT: &str = concat!("apkhaul/", env!("CARGO_PKG_VERSION"));
 
 /// Effective configuration.
@@ -66,10 +69,14 @@ pub struct NetworkConfig {
 }
 
 /// Effective options of one store.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct StoreConfig {
     /// Proxy for the requests of this store instead of the shared one.
     pub proxy: Option<ProxyUrl>,
+    /// How many requests and downloads may run at the same time.
+    pub max_concurrent_requests: NonZeroU16,
+    /// Shortest pause between the starts of two requests.
+    pub min_request_interval_ms: Option<NonZeroU32>,
 }
 
 impl Config {
@@ -122,6 +129,7 @@ impl Config {
         let store = self.stores.get(id).cloned().unwrap_or_default();
         StoreConfig {
             proxy: store.proxy.or_else(|| self.network.proxy.clone()),
+            ..store
         }
     }
 }
@@ -144,9 +152,27 @@ impl From<ConfigLayer> for Config {
             },
             stores: stores
                 .into_iter()
-                .map(|(id, store)| (id, StoreConfig { proxy: store.proxy }))
+                .map(|(id, store)| (id, store.into()))
                 .collect(),
         }
+    }
+}
+
+impl From<StoreLayer> for StoreConfig {
+    fn from(layer: StoreLayer) -> Self {
+        Self {
+            proxy: layer.proxy,
+            max_concurrent_requests: layer
+                .max_concurrent_requests
+                .unwrap_or(DEFAULT_MAX_CONCURRENT_REQUESTS),
+            min_request_interval_ms: layer.min_request_interval_ms,
+        }
+    }
+}
+
+impl Default for StoreConfig {
+    fn default() -> Self {
+        StoreLayer::default().into()
     }
 }
 
