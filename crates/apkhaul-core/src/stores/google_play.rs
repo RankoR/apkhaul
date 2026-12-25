@@ -27,7 +27,7 @@ use crate::config::{Config, GOOGLE_PLAY, GooglePlayConfig};
 use crate::http::{HttpClient, Response};
 use crate::model::{
     Abi, PackageId, ReleaseVariant, ResolveQuery, ResolvedRelease, TrustLevel, VersionInfo,
-    VersionQuery,
+    VersionQuery, normalized_locale,
 };
 use crate::store::{Store, StoreCapabilities};
 use crate::{Error, Result};
@@ -254,17 +254,6 @@ fn requested_version(query: &ResolveQuery) -> Result<Option<i64>> {
             "a versionCode must be positive, not {code}"
         ))),
     }
-}
-
-/// `en_US` for `en-US` or `en_US`, or `None` for something that isn't a locale.
-fn normalized_locale(locale: &str) -> Option<String> {
-    let parts: Vec<_> = locale.split(['-', '_']).collect();
-    let is_part = |part: &&str| {
-        matches!(part.len(), 1..=8) && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    };
-    let is_language =
-        matches!(parts[0].len(), 2 | 3) && parts[0].bytes().all(|byte| byte.is_ascii_alphabetic());
-    (is_language && parts.len() <= 4 && parts.iter().all(is_part)).then(|| parts.join("_"))
 }
 
 fn endpoint() -> Result<Url> {
