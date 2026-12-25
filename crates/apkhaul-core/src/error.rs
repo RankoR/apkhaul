@@ -46,6 +46,15 @@ pub enum Error {
         requested: Vec<Abi>,
     },
 
+    /// The store has the package, but doesn't offer it in the country that the request is for.
+    #[error("{package} isn't available in {}", region.as_deref().unwrap_or("the country of the account or the connection"))]
+    RegionNotAvailable {
+        /// Requested package.
+        package: PackageId,
+        /// Requested country, or `None` if the store chose it by the account or the IP address.
+        region: Option<String>,
+    },
+
     /// The store or the proxy needs credentials, or it rejected the ones it got.
     #[error("authentication required: {0}")]
     AuthRequired(String),
@@ -128,6 +137,7 @@ impl Error {
             Self::NotFound(_) => "not_found",
             Self::VersionNotFound { .. } => "version_not_found",
             Self::ArchNotAvailable { .. } => "arch_not_available",
+            Self::RegionNotAvailable { .. } => "region_not_available",
             Self::AuthRequired(_) => "auth_required",
             Self::RateLimited { .. } => "rate_limited",
             Self::BlockedByAntiBot => "blocked_by_anti_bot",

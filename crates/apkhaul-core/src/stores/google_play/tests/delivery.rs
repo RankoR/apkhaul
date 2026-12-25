@@ -212,15 +212,15 @@ async fn incomplete_details_are_parse_errors() {
 
 #[tokio::test]
 async fn unavailable_app_is_not_acquired() {
-    for (restriction, reason) in [
-        (2, "in the country of the account"),
-        (7, "doesn't own it"),
-        (9, "to this device"),
-        (10, "country or the mobile network"),
-        (15, "anymore"),
-        (99, "restriction 99"),
-        (0, "restriction 0"),
-        (-1, "restriction -1"),
+    for (restriction, kind, reason) in [
+        (2, "region_not_available", "country of the account"),
+        (7, "unsupported", "doesn't own it"),
+        (9, "unsupported", "to this device"),
+        (10, "unsupported", "country or the mobile network"),
+        (15, "unsupported", "anymore"),
+        (99, "unsupported", "restriction 99"),
+        (0, "unsupported", "restriction 0"),
+        (-1, "unsupported", "restriction -1"),
     ] {
         let item = Item {
             availability: Some(Availability {
@@ -229,22 +229,21 @@ async fn unavailable_app_is_not_acquired() {
             ..item()
         };
         let error = refused_before_the_purchase(item).await;
-        assert!(error.contains(reason), "{error}");
-        assert!(error.contains(APP), "{error}");
+        assert_eq!(error.kind(), kind, "{error:?}");
+        let message = error.to_string();
+        assert!(message.contains(reason), "{message}");
+        assert!(message.contains(APP), "{message}");
     }
 }
 
-/// The message of the error for an app that must not be acquired.
-async fn refused_before_the_purchase(item: Item) -> String {
+/// The error for an app that must not be acquired.
+async fn refused_before_the_purchase(item: Item) -> Error {
     let server =
         google(move |_, request| (path(request) == DELIVERY[0]).then(|| details(item.clone())))
             .await;
     let result = resolve(&store(&server, AAS)).await;
     assert_eq!(paths(&server).last().unwrap(), DELIVERY[0]);
-    match result {
-        Err(Error::Unsupported(message)) => message,
-        other => panic!("{other:?}"),
-    }
+    result.unwrap_err()
 }
 
 #[tokio::test]
@@ -281,7 +280,10 @@ async fn app_that_is_not_known_to_be_free_is_never_acquired() {
         }],
     ] {
         let error = refused_before_the_purchase(Item { offer, ..item() }).await;
-        assert!(error.contains("isn't free"), "{error}");
+        assert!(
+            matches!(&error, Error::Unsupported(message) if message.contains("isn't free")),
+            "{error:?}"
+        );
     }
 
     let paid_rental = Offer {
@@ -298,7 +300,7 @@ async fn app_that_is_not_known_to_be_free_is_never_acquired() {
 #[tokio::test]
 async fn delivery_status_says_why_there_are_no_files() {
     for (status, kind, reason) in [
-        (2, "unsupported", "country"),
+        (2, "region_not_available", "country"),
         (3, "unsupported", "doesn't own it"),
         (7, "unsupported", "anymore"),
         (9, "unsupported", "to this device"),

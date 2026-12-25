@@ -130,7 +130,7 @@ impl Session {
                 Some(data) => return Ok(data),
                 None => unexplained(app_id, "no files", message),
             },
-            2 => not_offered(app_id, "in the country of the account"),
+            2 => not_in_country(app_id),
             3 => not_offered(app_id, "to an account that doesn't own it"),
             7 => not_offered(app_id, "anymore"),
             9 => not_offered(app_id, "to this device"),
@@ -178,7 +178,7 @@ fn check_available(app_id: &PackageId, item: &Item) -> Result<()> {
     // The numbers are those that gplayapi knows.
     let to_whom = match restriction {
         None | Some(1) => None,
-        Some(2) => Some("in the country of the account".to_owned()),
+        Some(2) => return Err(not_in_country(app_id)),
         Some(7) => Some("to an account that doesn't own it".to_owned()),
         Some(9) => Some("to this device".to_owned()),
         Some(10 | 11) => Some("in the country or the mobile network of the device".to_owned()),
@@ -350,6 +350,14 @@ fn expansion_file(app_id: &PackageId, version_code: i64, file: AppFileMetadata) 
 
 fn decode<const N: usize>(digest: &str) -> Option<[u8; N]> {
     BASE64.decode(digest).ok()?.try_into().ok()
+}
+
+/// The country is that of the account, and nothing says which one it is.
+fn not_in_country(app_id: &PackageId) -> Error {
+    Error::RegionNotAvailable {
+        package: app_id.clone(),
+        region: None,
+    }
 }
 
 fn not_offered(app_id: &PackageId, to_whom: &str) -> Error {
