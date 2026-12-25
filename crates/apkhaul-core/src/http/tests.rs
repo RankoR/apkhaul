@@ -1,7 +1,10 @@
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use reqwest::Method;
 use reqwest::header::HeaderValue;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -149,6 +152,118 @@ async fn long_responses_are_rejected() {
     }
     let (result, _) = fetch_from(vec![Reply::new(200, vec![0; 1024])]).await;
     assert_eq!(result.unwrap().body.len(), 1024);
+}
+
+fn gzip(content: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(content).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[tokio::test]
+async fn compressed_response_is_unpacked() {
+    let several = [gzip(b"first "), gzip(b"second")].concat();
+    for (body, expected) in [
+        (gzip(b"body"), &b"body"[..]),
+        (gzip(b""), b""),
+        (several, b"first second"),
+        (gzip(&[7; 1024]), &[7; 1024]),
+    ] {
+        let reply = Reply::new(200, body).with("content-encoding", "gzip");
+        let (result, _) = fetch_from(vec![reply]).await;
+        assert_eq!(result.unwrap().body, expected);
+    }
+
+    let reply = Reply::new(200, gzip(b"body")).with("content-encoding", "GZip");
+    let (result, _) = fetch_from(vec![reply]).await;
+    assert_eq!(result.unwrap().body, b"body");
+
+    // It describes the body that a complete response would have.
+    for (reply, encoding) in [
+        (Reply::without_length(304, ""), "gzip"),
+        (Reply::without_length(304, ""), "br"),
+        (Reply::new(200, ""), "gzip"),
+    ] {
+        let (result, _) = fetch_from(vec![reply.with("content-encoding", encoding)]).await;
+        assert_eq!(result.unwrap().body, b"");
+    }
+}
+
+#[tokio::test]
+async fn limit_counts_unpacked_data() {
+    for len in [1025, 100 << 20] {
+        let body = gzip(&vec![0; len]);
+        let reply = Reply::new(200, &body[..body.len().min(1024)]).with("content-encoding", "gzip");
+        let (result, requests) = fetch_from(vec![reply]).await;
+        assert!(
+            matches!(&result, Err(Error::Http { message, .. }) if message.contains("longer than")),
+            "{result:?}"
+        );
+        assert_eq!(requests, 1);
+    }
+}
+
+#[tokio::test]
+async fn compressed_response_has_a_limit_too() {
+    // They unpack to nothing.
+    let empty = gzip(b"").repeat(100);
+    let known = Reply::new(200, empty.clone());
+    let unknown = Reply::without_length(200, empty);
+    for reply in [known, unknown] {
+        let (result, requests) = fetch_from(vec![reply.with("content-encoding", "gzip")]).await;
+        assert!(
+            matches!(&result, Err(Error::Http { message, .. }) if message.contains("longer than")),
+            "{result:?}"
+        );
+        assert_eq!(requests, 1);
+    }
+
+    // Data that can't be compressed may be as long as without compression.
+    let mut random = vec![0; 1024];
+    aws_lc_rs::rand::fill(&mut random).unwrap();
+    let packed = gzip(&random);
+    assert!(packed.len() > 1024);
+    let reply = Reply::new(200, packed).with("content-encoding", "gzip");
+    let (result, _) = fetch_from(vec![reply]).await;
+    assert_eq!(result.unwrap().body, random);
+}
+
+#[tokio::test]
+async fn damaged_or_unknown_compression_is_an_error() {
+    let body = gzip(b"body");
+    let mut changed = body.clone();
+    changed[12] ^= 0x10;
+    for (body, encoding) in [
+        (body[..body.len() - 1].to_vec(), "gzip"),
+        (body[..5].to_vec(), "gzip"),
+        (changed, "gzip"),
+        (b"body".to_vec(), "gzip"),
+        (body, "br"),
+    ] {
+        let reply = Reply::new(200, body).with("content-encoding", encoding);
+        let (result, requests) = fetch_from(vec![reply]).await;
+        assert!(
+            matches!(&result, Err(Error::Http { status: Some(200), message, .. }) if message.contains("compressed")),
+            "{result:?}"
+        );
+        assert_eq!(requests, 1);
+    }
+}
+
+#[tokio::test]
+async fn caller_can_refuse_compression() {
+    let server = Server::start(|_, _| Reply::new(200, "body")).await;
+    let client = client(&config(""));
+    get(&client, server.url("/")).await.unwrap();
+    let request = client.request(Method::GET, server.url("/"));
+    let request = request.header("accept-encoding", "identity");
+    client.fetch(request, 1024).await.unwrap();
+
+    let requests = server.requests();
+    let sent = requests
+        .iter()
+        .map(|request| request.header("accept-encoding"));
+    assert_eq!(sent.collect::<Vec<_>>(), [Some("gzip"), Some("identity")]);
 }
 
 #[tokio::test]
