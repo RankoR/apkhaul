@@ -3,33 +3,9 @@ use std::sync::Arc;
 use super::{app, manifest};
 use crate::archive::{Abis, remote_abis};
 use crate::model::{Abi, DownloadUrl};
-use crate::tests::server::{Reply, Request, Server, client, config};
+use crate::tests::server::{Reply, Server, client, config, part, range};
 use crate::tests::zip::Zip;
 use crate::{Error, Result};
-
-/// Part of the content that a request asks for.
-fn part(content: &[u8], request: &Request) -> Reply {
-    let (start, last) = range(content, request);
-    let len = content.len();
-    Reply::new(206, &content[start..=last])
-        .with("content-range", format!("bytes {start}-{last}/{len}"))
-}
-
-/// First and last byte that a request asks for.
-fn range(content: &[u8], request: &Request) -> (usize, usize) {
-    let range = request.header("range").unwrap();
-    let (start, last) = range
-        .strip_prefix("bytes=")
-        .unwrap()
-        .split_once('-')
-        .unwrap();
-    let len = content.len();
-    if start.is_empty() {
-        (len.saturating_sub(last.parse().unwrap()), len - 1)
-    } else {
-        (start.parse().unwrap(), last.parse().unwrap())
-    }
-}
 
 async fn ask(server: &Server) -> Result<Option<Abis>> {
     let url = DownloadUrl::parse(server.url("/app.apk").as_str()).unwrap();

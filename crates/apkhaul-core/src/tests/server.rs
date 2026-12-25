@@ -216,6 +216,30 @@ async fn accept_socks5(stream: &mut BufReader<TcpStream>) -> std::io::Result<()>
     stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await
 }
 
+/// Part of the content that a request asks for.
+pub(crate) fn part(content: &[u8], request: &Request) -> Reply {
+    let (start, last) = range(content, request);
+    let len = content.len();
+    Reply::new(206, &content[start..=last])
+        .with("content-range", format!("bytes {start}-{last}/{len}"))
+}
+
+/// First and last byte that a request asks for.
+pub(crate) fn range(content: &[u8], request: &Request) -> (usize, usize) {
+    let range = request.header("range").unwrap();
+    let (start, last) = range
+        .strip_prefix("bytes=")
+        .unwrap()
+        .split_once('-')
+        .unwrap();
+    let len = content.len();
+    if start.is_empty() {
+        (len.saturating_sub(last.parse().unwrap()), len - 1)
+    } else {
+        (start.parse().unwrap(), last.parse().unwrap())
+    }
+}
+
 /// Configuration from TOML only.
 pub(crate) fn config(toml: &str) -> Config {
     ConfigLayer::from_toml(toml).unwrap().into()
