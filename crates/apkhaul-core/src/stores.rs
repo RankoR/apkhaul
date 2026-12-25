@@ -7,3 +7,4 @@ pub mod galaxy_store;
 pub mod google_play;
 pub mod taptap;
 pub mod tencent_myapp;
+pub mod xiaomi_getapps;
