@@ -143,7 +143,6 @@ async fn server_without_ranges_leaves_the_abis_unknown() {
             Reply::new(200, content.clone()).with("content-range", &range),
             "whole file that claims to be a range",
         ),
-        (Reply::new(416, ""), "refused range"),
         (Reply::new(206, content.clone()), "no range"),
         (
             Reply::new(206, content.clone())
@@ -175,6 +174,71 @@ async fn server_without_ranges_leaves_the_abis_unknown() {
 
         assert_eq!(ask(&server).await.unwrap(), None, "{what}");
         assert_eq!(server.requests().len(), 1, "{what}");
+    }
+}
+
+/// Like Google's servers.
+#[tokio::test]
+async fn server_may_refuse_ranges_without_a_start() {
+    let small = app(None).stored("lib/x86/liba.so", "");
+    let large = (0..2000).fold(small.clone(), |apk, number| {
+        apk.stored(format!("res/{number}.xml"), "")
+    });
+    for (apk, needed) in [(small, 3), (large, 4)] {
+        let content = apk.build();
+        let server = Server::start(move |_, request| {
+            if request.header("range").unwrap().starts_with("bytes=-") {
+                return Reply::new(416, "");
+            }
+            part(&content, request)
+        })
+        .await;
+
+        assert_eq!(found(ask(&server).await), [Abi::X86]);
+        assert_eq!(server.requests().len(), needed);
+    }
+}
+
+#[tokio::test]
+async fn server_that_refuses_all_ranges_leaves_the_abis_unknown() {
+    let server = Server::start(|_, _| Reply::new(416, "")).await;
+
+    assert_eq!(ask(&server).await.unwrap(), None);
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn answers_after_a_refusal_must_be_the_requested_parts() {
+    let content: Arc<[u8]> = app(None).build().into();
+    let len = content.len();
+    let first = |last: usize, total: usize| {
+        Reply::new(206, &content[..=last]).with("content-range", format!("bytes 0-{last}/{total}"))
+    };
+    let another = Reply::new(206, &content[1..2]).with("content-range", format!("bytes 1-1/{len}"));
+    // Reading this file would take forever.
+    let endless = 1_u64 << 40;
+    let everything = Reply::without_length(206, "")
+        .with("content-length", endless)
+        .with(
+            "content-range",
+            format!("bytes 0-{}/{endless}", endless - 1),
+        );
+    for (second, third, needed) in [
+        (everything, None, 2),
+        (another, None, 2),
+        (first(0, len), Some(first(len - 1, len + 1)), 3),
+        (first(0, len), Some(Reply::new(416, "")), 3),
+        (first(0, len), Some(Reply::new(200, "whole file")), 3),
+    ] {
+        let server = Server::start(move |number, _| match number {
+            0 => Reply::new(416, ""),
+            1 => second.clone(),
+            _ => third.clone().unwrap(),
+        })
+        .await;
+
+        assert_eq!(ask(&server).await.unwrap(), None);
+        assert_eq!(server.requests().len(), needed);
     }
 }
 
