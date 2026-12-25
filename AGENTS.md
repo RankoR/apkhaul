@@ -74,7 +74,7 @@ Write them the way a maintainer would by hand, in English, whatever language the
 - Treat everything a store returns as hostile: responses, archive headers, sizes, offsets, file names. Use checked arithmetic, bound allocations and reads, and return an error instead of panicking. Never build a path from a remote name without sanitizing it.
 - A downloaded file appears at its final path only after every applicable check has passed. A mismatch is an error, never a warning, and removes the partial download, including one resumed from an earlier run. Delete only our own partial downloads and cache entries, never a user's file.
 - Don't weaken a check to make something work: signature, checksum, package ID, TLS, or a source's trust level. Downloads from untrusted sources stay opt-in; listing their versions is not restricted.
-- When a store blocks us, report it as blocked. Don't add CAPTCHA solving or other ways around anti-bot protection, DRM, or payment.
+- When a store blocks us, report it as blocked. Don't add CAPTCHA solving or other ways around anti-bot protection, DRM, or payment. Downloading free apps through the API of the store's own app isn't such a way, even if its requests have to be signed with a key that is the same in every copy of the app. That doesn't cover cookies, tokens, or identifiers of a real person or device, except those that users configure for themselves, and a challenge from that API is a block like any other.
 - Tokens, credentials, and signed URLs never appear in logs, errors, `Debug` output, or JSON output, and real ones never appear in fixtures, issues, or PRs. The one exception is a command whose purpose is to obtain a credential: it prints that credential to stdout as its result, plain or JSON.
 
 ## Store APIs
