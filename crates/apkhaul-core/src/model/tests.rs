@@ -228,6 +228,30 @@ fn download_url_must_be_http() {
 }
 
 #[test]
+fn unencrypted_download_url_can_be_changed_to_https() {
+    for (url, expected) in [
+        ("http://h.example/p?a=b#c", "https://h.example/p?a=b#c"),
+        ("http://h.example:80/p", "https://h.example/p"),
+        ("https://h.example/p", "https://h.example/p"),
+        ("https://h.example:8443/p", "https://h.example:8443/p"),
+    ] {
+        let url = DownloadUrl::parse(url).unwrap().encrypted().unwrap();
+        assert_eq!(url.expose().as_str(), expected);
+    }
+    let url = DownloadUrl::parse("http://h.example:80/p").unwrap();
+    let url = url.encrypted().unwrap();
+    assert_eq!(url.expose().port_or_known_default(), Some(443));
+
+    for port in [443, 8080] {
+        let url = DownloadUrl::parse(&format!("http://h.example:{port}/secret")).unwrap();
+        let error = url.encrypted().unwrap_err();
+        assert!(matches!(error, Error::Parse(_)), "{error:?}");
+        assert!(!error.to_string().contains("h.example"), "{error}");
+        assert!(!error.to_string().contains("secret"), "{error}");
+    }
+}
+
+#[test]
 fn core_types_are_send_and_sync() {
     fn check<T: Send + Sync + ?Sized>() {}
 

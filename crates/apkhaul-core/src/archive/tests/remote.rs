@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use super::{app, manifest};
-use crate::archive::{Abis, remote_abis, remote_abis_of_splits};
+use crate::archive::{Abis, matching_abis, remote_abis, remote_abis_of_splits};
 use crate::model::{Abi, DownloadUrl};
-use crate::tests::server::{Reply, Server, client, config, part, range};
+use crate::tests::server::{Reply, Request, Server, client, config, part, range};
 use crate::tests::zip::Zip;
 use crate::{Error, Result};
 
@@ -473,4 +473,64 @@ async fn separate_file_without_ranges_leaves_the_abis_unknown() {
     let result = remote_abis_of_splits(&client(&config("")), &[("", &url)]).await;
 
     assert_eq!(result.unwrap(), None);
+}
+
+/// Checks an APK with code for ARM against these ABIs, and returns the number of requests too.
+async fn matching(
+    requested: &[Abi],
+    reply: impl Fn(&[u8], &Request) -> Reply + Send + Sync + 'static,
+) -> (Result<Vec<Abi>>, usize) {
+    let apk = app(None)
+        .stored("lib/arm64-v8a/liba.so", "")
+        .stored("lib/armeabi-v7a/liba.so", "");
+    let content = apk.build();
+    let server = Server::start(move |_, request| reply(&content, request)).await;
+    let url = DownloadUrl::parse(server.url("/app.apk").as_str()).unwrap();
+    let app_id = "org.example.app".parse().unwrap();
+
+    let result = matching_abis(&client(&config("")), &app_id, requested, &url).await;
+    (result, server.requests().len())
+}
+
+#[tokio::test]
+async fn build_must_run_on_a_requested_abi() {
+    let (result, _) = matching(&[Abi::X86, Abi::ArmeabiV7a], part).await;
+    assert_eq!(result.unwrap(), [Abi::Arm64V8a, Abi::ArmeabiV7a]);
+
+    for abis in [vec![Abi::X86, Abi::X86_64], vec![Abi::Universal]] {
+        let (result, _) = matching(&abis, part).await;
+        let Err(Error::ArchNotAvailable { package, requested }) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(package.as_str(), "org.example.app");
+        assert_eq!(requested, abis);
+    }
+}
+
+#[tokio::test]
+async fn build_without_native_code_runs_on_every_requested_abi() {
+    let content = app(None).build();
+    for abi in [Abi::X86, Abi::Universal] {
+        let content = content.clone();
+        let (result, _) = matching(&[abi], move |_, request| part(&content, request)).await;
+        assert_eq!(result.unwrap(), [Abi::Universal]);
+    }
+}
+
+#[tokio::test]
+async fn any_abi_matches_without_a_request() {
+    let (result, requests) = matching(&[], part).await;
+
+    assert_eq!(result.unwrap(), []);
+    assert_eq!(requests, 0);
+}
+
+#[tokio::test]
+async fn abis_that_stay_unknown_do_not_match() {
+    let (result, _) = matching(&[Abi::Arm64V8a], |content, _| Reply::new(200, content)).await;
+    assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+
+    let (result, _) = matching(&[Abi::Arm64V8a], |_, _| Reply::new(403, "")).await;
+    let status = Some(403);
+    assert!(matches!(result, Err(Error::Http { status: it, .. }) if it == status));
 }
