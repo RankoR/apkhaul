@@ -1,3 +1,5 @@
+//! Collects what is logged.
+
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
@@ -8,11 +10,11 @@ use tracing::{Dispatch, Event, Metadata, Subscriber};
 
 /// Collects everything that is logged.
 #[derive(Clone, Default)]
-pub(super) struct Log(Arc<Mutex<String>>);
+pub(crate) struct Log(Arc<Mutex<String>>);
 
 impl Log {
     /// Collects until the guards are dropped, on this thread only.
-    pub(super) fn start() -> (Self, (DefaultGuard, Dispatch)) {
+    pub(crate) fn start() -> (Self, (DefaultGuard, Dispatch)) {
         let log = Self::default();
         let guard = tracing::subscriber::set_default(log.clone());
         // With only one subscriber, an event that another test logs first is switched off for all.
@@ -20,7 +22,7 @@ impl Log {
         (log, (guard, second))
     }
 
-    pub(super) fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         self.0.lock().unwrap().clone()
     }
 }

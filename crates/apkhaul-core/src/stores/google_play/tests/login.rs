@@ -10,11 +10,11 @@ use super::super::auth::{
     auth_token_request, exchange_at, exchange_oauth_token, request_auth_token,
 };
 use super::super::proto::{AndroidCheckinRequest, UploadDeviceConfigRequest};
-use super::log::Log;
 use super::*;
 use crate::Error;
 use crate::config::Secret;
 use crate::model::Abi;
+use crate::tests::log::Log;
 
 const LOGIN: [&str; 4] = ["/checkin", "/fdfe/uploadDeviceConfig", "/auth", "/fdfe/toc"];
 const SEARCH: [&str; 4] = [

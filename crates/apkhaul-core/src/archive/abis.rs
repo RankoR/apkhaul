@@ -58,8 +58,12 @@ impl Abis {
 
     /// ABIs that the names of split APKs stand for.
     pub(super) fn of_splits<'a>(names: impl Iterator<Item = &'a str>) -> Self {
-        let configs = names.filter_map(split_config);
-        Self(configs.filter_map(abi_of_config).collect())
+        Self(
+            names
+                .filter_map(split_for_abi)
+                .map(|(_, abi)| abi)
+                .collect(),
+        )
     }
 }
 
@@ -82,12 +86,13 @@ fn directory_of_library(entry: &str) -> Option<&str> {
     is_library.then_some(directory)
 }
 
-/// `arm64_v8a` for `config.arm64_v8a`, `split_config.arm64_v8a`, and
-/// `split_feature.config.arm64_v8a`, or `en` for `config.en`.
-fn split_config(name: &str) -> Option<&str> {
-    let (prefix, config) = name.rsplit_once("config.")?;
-    let is_split = prefix.is_empty() || prefix.ends_with(['.', '_']);
-    is_split.then_some(config)
+/// The module and the ABI of a split APK that is only for one ABI: `feature.` and `arm64-v8a` for
+/// `feature.config.arm64_v8a`. For `config.arm64_v8a`, which belongs to the base APK, the module is
+/// empty, and for `split_config.arm64_v8a` it is `split_`.
+pub(crate) fn split_for_abi(name: &str) -> Option<(&str, Abi)> {
+    let (module, config) = name.rsplit_once("config.")?;
+    let is_split = module.is_empty() || module.ends_with(['.', '_']);
+    is_split.then_some((module, abi_of_config(config)?))
 }
 
 /// Whether an APK is only for one language or screen density, so that it has no native code:

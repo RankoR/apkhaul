@@ -17,6 +17,7 @@ mod zip;
 mod tests;
 
 pub use abis::Abis;
+pub(crate) use abis::split_for_abi;
 pub(crate) use jar::read_signed_jar;
 pub use package::{PackageInfo, inspect};
 pub use remote::remote_abis;

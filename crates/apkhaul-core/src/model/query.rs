@@ -3,6 +3,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::Abi;
+use crate::{Error, Result};
 
 /// Which version of a package to look for.
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -44,6 +45,23 @@ pub struct ResolveQuery {
     pub locale: Option<String>,
     /// Country to ask the store for, such as `US`.
     pub region: Option<String>,
+}
+
+impl ResolveQuery {
+    /// The region as a country code in capital letters.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Parse`] if it isn't two ASCII letters.
+    pub(crate) fn country(&self) -> Result<Option<String>> {
+        let Some(region) = &self.region else {
+            return Ok(None);
+        };
+        if region.len() != 2 || !region.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return Err(Error::Parse(format!("invalid country {region:?}")));
+        }
+        Ok(Some(region.to_ascii_uppercase()))
+    }
 }
 
 /// `en_US` for `en-US` or `en_US`, or `None` for something that isn't a locale.
