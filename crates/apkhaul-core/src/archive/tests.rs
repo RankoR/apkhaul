@@ -1,4 +1,5 @@
 mod abis;
+mod jar;
 mod manifest;
 mod package;
 mod remote;

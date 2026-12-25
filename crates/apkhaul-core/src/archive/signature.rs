@@ -4,7 +4,7 @@
 
 mod block;
 mod der;
-mod jar;
+pub(super) mod jar;
 mod key;
 mod scheme;
 

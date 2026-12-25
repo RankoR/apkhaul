@@ -17,13 +17,19 @@ pub(super) const MAX_UNPACKED: u64 = 16 << 30;
 /// A file, or an uncompressed file within it.
 #[derive(Clone, Debug)]
 pub(super) struct Section {
-    file: Arc<File>,
+    source: Arc<Source>,
     /// Which file it is, for error messages.
     path: Arc<Path>,
     range: Range<u64>,
 }
 
-/// A ZIP archive on the disk.
+#[derive(Debug)]
+enum Source {
+    File(File),
+    Memory(Arc<Vec<u8>>),
+}
+
+/// A ZIP archive.
 #[derive(Debug)]
 pub(super) struct Archive {
     section: Section,
@@ -43,10 +49,19 @@ impl Section {
             source,
         })?;
         Ok(Self {
-            file: Arc::new(file),
+            source: Arc::new(Source::File(file)),
             path: path.into(),
             range: 0..len,
         })
+    }
+
+    /// A file that is in memory. The name is for error messages.
+    pub(super) fn of_bytes(name: &str, content: Arc<Vec<u8>>) -> Self {
+        Self {
+            range: 0..content.len() as u64,
+            source: Arc::new(Source::Memory(content)),
+            path: Path::new(name).into(),
+        }
     }
 
     pub(super) const fn len(&self) -> u64 {
@@ -94,7 +109,7 @@ impl Section {
 
     fn reader(&self) -> SectionReader<'_> {
         SectionReader {
-            file: &self.file,
+            source: &self.source,
             left: self.range.clone(),
         }
     }
@@ -109,7 +124,7 @@ impl Section {
 
 /// Reads a section. All readers of a file share its position, so each one keeps its own.
 struct SectionReader<'a> {
-    file: &'a File,
+    source: &'a Source,
     left: Range<u64>,
 }
 
@@ -120,8 +135,20 @@ impl Read for SectionReader<'_> {
         if len == 0 {
             return Ok(0);
         }
-        self.file.seek(SeekFrom::Start(self.left.start))?;
-        let read = self.file.read(&mut buffer[..len])?;
+        let read = match self.source {
+            Source::File(file) => {
+                let mut file = file;
+                file.seek(SeekFrom::Start(self.left.start))?;
+                file.read(&mut buffer[..len])?
+            }
+            Source::Memory(content) => {
+                let start = usize::try_from(self.left.start).unwrap_or(usize::MAX);
+                content
+                    .get(start..)
+                    .unwrap_or_default()
+                    .read(&mut buffer[..len])?
+            }
+        };
         if read == 0 {
             return Err(ErrorKind::UnexpectedEof.into());
         }
@@ -264,7 +291,7 @@ impl Archive {
             .map_err(failed)?;
         self.unpack(entry, |data| file.write_all(data).map_err(failed))?;
         Ok(Section {
-            file: Arc::new(file),
+            source: Arc::new(Source::File(file)),
             path: PathBuf::from(&entry.name).into(),
             range: 0..entry.size,
         })

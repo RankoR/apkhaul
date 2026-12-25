@@ -192,6 +192,7 @@ fn unknown_keys_are_rejected_at_every_level() {
         ("[netwrok]", "netwrok", "line 1"),
         ("[network]\nproxi = 'http://p.example'", "proxi", "line 2"),
         ("[stores.f-droid]\n\nprxy = 'x'", "prxy", "line 3"),
+        ("[repositories.mine]\nuri = 'x'", "uri", "line 2"),
     ] {
         let message = invalid_config(load(text, NO_ENV, ConfigLayer::default()));
         assert!(message.contains(key), "{message}");
@@ -210,6 +211,69 @@ fn unknown_stores_are_rejected() {
     let message = invalid_config(result);
     assert!(message.contains("\"f-driod\""), "{message}");
     assert!(message.contains("f-droid"), "{message}");
+}
+
+#[test]
+fn repositories_are_merged_by_option() {
+    let text = "
+        [repositories.mine]
+        url = 'https://example.org/repo'
+        fingerprint = 'aa'
+        mirrors = ['https://one.example/repo', 'https://two.example/repo']
+    ";
+    let cli = ConfigLayer::from_toml(&format!(
+        "[repositories.mine]\nfingerprint = '{}'\nmirrors = []",
+        "bb".repeat(32)
+    ));
+    let config = load(text, NO_ENV, cli.unwrap()).unwrap();
+
+    let mine = &config.repositories["mine"];
+    let url = mine.url.as_ref().unwrap().expose();
+    assert_eq!(url.as_str(), "https://example.org/repo");
+    assert_eq!(mine.fingerprint, Some("bb".repeat(32)));
+    assert_eq!(mine.mirrors, Some(Vec::new()));
+}
+
+#[test]
+fn added_repository_is_a_store() {
+    let mine = format!(
+        "[repositories.mine]\nurl = 'https://example.org/repo'\nfingerprint = '{}'\n",
+        "aa".repeat(32)
+    );
+    let options = "[stores.mine]\nmax_concurrent_requests = 1";
+    let config = load(&format!("{mine}{options}"), NO_ENV, ConfigLayer::default());
+    assert_eq!(
+        config.unwrap().store("mine").max_concurrent_requests.get(),
+        1
+    );
+
+    invalid_config(load(options, NO_ENV, ConfigLayer::default()));
+    let misspelled = format!("{mine}[stores.mime]");
+    let message = invalid_config(load(&misspelled, NO_ENV, ConfigLayer::default()));
+    let known = "f-droid, first, guardianproject, izzyondroid, microg, mine, second, third";
+    assert!(message.ends_with(known), "{message}");
+    let taken = mine.replace("mine", "second");
+    let message = invalid_config(load(&taken, NO_ENV, ConfigLayer::default()));
+    assert!(message.contains("\"second\""), "{message}");
+    let built_in = "[repositories.f-droid]\nurl = 'https://mirror.example/repo'";
+    load(built_in, NO_ENV, ConfigLayer::default()).unwrap();
+}
+
+#[test]
+fn malformed_repository_is_rejected_at_once() {
+    let message = invalid_config(load(
+        "[repositories.mine]\nurl = 'https://example.org/repo'",
+        NO_ENV,
+        ConfigLayer::default(),
+    ));
+    assert!(message.contains("fingerprint"), "{message}");
+
+    let message = invalid_config(load(
+        "[repositories.mine]\nurl = 'user:secret@example.org'",
+        NO_ENV,
+        ConfigLayer::default(),
+    ));
+    assert!(!message.contains("secret"), "{message}");
 }
 
 #[test]

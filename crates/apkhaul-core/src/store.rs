@@ -29,12 +29,15 @@ pub struct StoreCapabilities {
 #[async_trait]
 pub trait Store: Send + Sync {
     /// Stable name of the store on the command line, in the configuration, and in the output.
-    fn id(&self) -> &'static str;
+    fn id(&self) -> &str;
 
     /// What the store can do. The answer doesn't need a request.
     fn capabilities(&self) -> StoreCapabilities;
 
     /// Lists the versions of a package that match the query, the newest first.
+    ///
+    /// [`VersionQuery::Latest`](crate::model::VersionQuery::Latest) doesn't restrict them. The list is
+    /// empty if the store has the package, but no version that matches.
     async fn list_versions(
         &self,
         app_id: &PackageId,
