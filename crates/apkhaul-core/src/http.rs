@@ -1,5 +1,6 @@
 //! The HTTP client that all store adapters share.
 
+mod body;
 mod pace;
 mod retry;
 
@@ -9,7 +10,9 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_ENCODING, CONTENT_RANGE, HeaderMap, HeaderValue, RETRY_AFTER};
+use reqwest::header::{
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, HeaderMap, HeaderValue, RETRY_AFTER,
+};
 use reqwest::{Method, Request, RequestBuilder, StatusCode, redirect};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use url::Url;
@@ -18,6 +21,7 @@ use crate::config::Config;
 use crate::error::describe;
 use crate::{Error, Result};
 
+use body::Body;
 use pace::Pace;
 pub use retry::RetryPolicy;
 pub(crate) use retry::{Failure, Retries};
@@ -43,7 +47,7 @@ pub struct Response {
     pub status: StatusCode,
     /// Headers.
     pub headers: HeaderMap,
-    /// Body.
+    /// Body, unpacked if the server compressed it.
     pub body: Vec<u8>,
 }
 
@@ -116,7 +120,8 @@ impl HttpClient {
         self.client.request(method, url)
     }
 
-    /// Sends a request and reads the response, at most `max_len` bytes of it.
+    /// Sends a request and reads the response, at most `max_len` bytes of it. The server may
+    /// compress it with gzip, and the limit is for the unpacked data.
     ///
     /// Network errors, `408`, `429`, and `5xx` are retried, whatever the method: a request to a
     /// store only asks for something.
@@ -127,11 +132,13 @@ impl HttpClient {
     /// - [`Error::AuthRequired`] for `401`, and if the proxy rejects the credentials
     /// - [`Error::BlockedByAntiBot`] for a challenge page of Cloudflare
     /// - [`Error::Http`] for any other status except a success and `304 Not Modified`, for a
-    ///   failed request, and for a response that is too long
+    ///   failed request, and for a response that is too long or can't be unpacked
     ///
     /// What `403` and `404` mean depends on the store, so the adapter has to translate them.
     pub async fn fetch(&self, request: RequestBuilder, max_len: usize) -> Result<Response> {
-        let request = request.build().map_err(request_failed)?;
+        let mut request = request.build().map_err(request_failed)?;
+        let encoding = request.headers_mut().entry(ACCEPT_ENCODING);
+        encoding.or_insert(HeaderValue::from_static("gzip"));
         let mut retries = Retries::new(self.retry);
         loop {
             match self.try_fetch(&request, max_len).await {
@@ -149,21 +156,49 @@ impl HttpClient {
             message: format!("the response is longer than {max_len} bytes"),
             source: None,
         };
+        let is_gzip = match response.headers().get(CONTENT_ENCODING) {
+            // It describes a body that isn't sent.
+            Some(_) if status == StatusCode::NOT_MODIFIED => false,
+            Some(encoding) if encoding.as_bytes().eq_ignore_ascii_case(b"gzip") => true,
+            _ => {
+                response.check_not_compressed()?;
+                false
+            }
+        };
+        let unreadable = |error: std::io::Error| match error.kind() {
+            std::io::ErrorKind::FileTooLarge => too_long(),
+            _ => Error::Http {
+                status: Some(status.as_u16()),
+                message: "the response is compressed, but damaged".into(),
+                source: Some(error.into()),
+            },
+        };
+        // Data that can't be compressed gets a little longer. Without this limit, a body of empty
+        // gzip members would never end.
+        let max_received = if is_gzip {
+            max_len.saturating_add(max_len / 8 + 64)
+        } else {
+            max_len
+        };
         let len = response.content_length().map(usize::try_from);
-        if len.is_some_and(|len| len.is_err() || len.is_ok_and(|len| len > max_len)) {
+        if len.is_some_and(|len| len.map_or(true, |len| len > max_received)) {
             return Err(too_long().into());
         }
-        let mut body = Vec::new();
+        let mut left = max_received;
+        let mut body = Body::new(is_gzip, max_len);
         while let Some(chunk) = response.chunk().await? {
-            if chunk.as_ref().len() > max_len - body.len() {
-                return Err(too_long().into());
-            }
-            body.extend_from_slice(chunk.as_ref());
+            let chunk = chunk.as_ref();
+            left = left.checked_sub(chunk.len()).ok_or_else(too_long)?;
+            body.push(chunk).map_err(unreadable)?;
         }
         Ok(Response {
             status,
             headers: response.headers().clone(),
-            body,
+            body: match body {
+                // Answers to `HEAD` say how a body would be compressed, but have none.
+                _ if left == max_received => Vec::new(),
+                body => body.finish().map_err(unreadable)?,
+            },
         })
     }
 
