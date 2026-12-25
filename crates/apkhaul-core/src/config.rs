@@ -29,6 +29,7 @@
 //! | `stores.galaxy-store.mnc` | | `01` |
 //! | `stores.galaxy-store.csc` | | `DBT` |
 //! | `stores.galaxy-store.arch` | | `arm64-v8a` |
+//! | `stores.taptap.region` | | `global` |
 //! | `repositories.<id>.url` | | |
 //! | `repositories.<id>.fingerprint` | | |
 //! | `repositories.<id>.mirrors` | | none |
@@ -55,6 +56,7 @@ mod google_play;
 mod layer;
 mod proxy;
 mod secret;
+mod taptap;
 
 #[cfg(test)]
 mod tests;
@@ -77,6 +79,7 @@ pub use google_play::{GooglePlayConfig, GooglePlayLayer};
 pub use layer::{ConfigLayer, NetworkLayer, RepositoryLayer, StoreLayer};
 pub use proxy::{InvalidProxyUrl, ProxyUrl};
 pub use secret::{InvalidSecret, Secret};
+pub use taptap::{TapTapConfig, TapTapLayer, TapTapRegion};
 
 // The compiler evaluates these `unwrap`s, so they can't panic at run time.
 const DEFAULT_CONNECT_TIMEOUT_SECS: NonZeroU64 = NonZeroU64::new(10).unwrap();
@@ -98,6 +101,8 @@ pub struct Config {
     pub google_play: GooglePlayConfig,
     /// Options that only the Galaxy Store has, from its `[stores.galaxy-store]` table.
     pub galaxy_store: GalaxyStoreConfig,
+    /// Options that only TapTap has, from its `[stores.taptap]` table.
+    pub taptap: TapTapConfig,
 }
 
 /// Effective options shared by all requests.
@@ -199,6 +204,7 @@ impl From<ConfigLayer> for Config {
             repositories,
             google_play,
             galaxy_store,
+            taptap,
         } = layer;
         Self {
             network: NetworkConfig {
@@ -220,6 +226,7 @@ impl From<ConfigLayer> for Config {
             repositories,
             google_play: google_play.into(),
             galaxy_store: galaxy_store.into(),
+            taptap: taptap.into(),
         }
     }
 }
