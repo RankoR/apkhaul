@@ -83,6 +83,7 @@ pub use proxy::{InvalidProxyUrl, ProxyUrl};
 pub use secret::{InvalidSecret, Secret};
 pub(crate) use taptap::TAPTAP;
 pub use taptap::{TapTapConfig, TapTapLayer, TapTapRegion};
+pub(crate) use xiaomi_getapps::XIAOMI_GETAPPS;
 pub use xiaomi_getapps::{GetAppsRegion, XiaomiGetAppsConfig, XiaomiGetAppsLayer};
 
 // The compiler evaluates these `unwrap`s, so they can't panic at run time.
