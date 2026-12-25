@@ -48,11 +48,81 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --all-features --locked
 
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain named by rust-version
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          [ -n "$msrv" ]
+          rustup toolchain install "$msrv" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --workspace --all-targets --all-features --locked
+
+  cross:
+    name: Check (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # version and components from rust-toolchain.toml
+      - run: rustup target add "$CARGO_BUILD_TARGET"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --workspace --all-features --locked
+
+  supply-chain:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # version and components from rust-toolchain.toml
+      # The pinned action carries the tool versions and their checksums.
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-deny,cargo-vet
+          fallback: none
+      - run: cargo deny --workspace --all-features --locked check
+      - run: cargo vet --locked
+
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: zizmor
+          fallback: none
+      # The token lets zizmor check that every pinned SHA exists in its repository.
+      - run: zizmor .github
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   # The only check required by the ruleset on main. Add new jobs to `needs` and
   # to the comparison in the script.
   required:
     name: CI passed
-    needs: [quality, test]
+    needs: [quality, test, msrv, cross, supply-chain, workflows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -60,6 +130,13 @@ jobs:
       - env:
           QUALITY: ${{ needs.quality.result }}
           TEST: ${{ needs.test.result }}
+          MSRV: ${{ needs.msrv.result }}
+          CROSS: ${{ needs.cross.result }}
+          SUPPLY_CHAIN: ${{ needs.supply-chain.result }}
+          WORKFLOWS: ${{ needs.workflows.result }}
         run: |
-          echo "quality=$QUALITY test=$TEST"
-          [ "$QUALITY" = success ] && [ "$TEST" = success ]
+          echo "quality=$QUALITY test=$TEST msrv=$MSRV cross=$CROSS"
+          echo "supply-chain=$SUPPLY_CHAIN workflows=$WORKFLOWS"
+          for result in "$QUALITY" "$TEST" "$MSRV" "$CROSS" "$SUPPLY_CHAIN" "$WORKFLOWS"; do
+            [ "$result" = success ]
+          done
