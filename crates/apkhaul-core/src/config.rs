@@ -79,6 +79,7 @@ pub use google_play::{GooglePlayConfig, GooglePlayLayer};
 pub use layer::{ConfigLayer, NetworkLayer, RepositoryLayer, StoreLayer};
 pub use proxy::{InvalidProxyUrl, ProxyUrl};
 pub use secret::{InvalidSecret, Secret};
+pub(crate) use taptap::TAPTAP;
 pub use taptap::{TapTapConfig, TapTapLayer, TapTapRegion};
 
 // The compiler evaluates these `unwrap`s, so they can't panic at run time.

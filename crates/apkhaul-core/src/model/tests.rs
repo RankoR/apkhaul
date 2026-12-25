@@ -270,3 +270,21 @@ fn core_types_are_send_and_sync() {
     check::<VersionInfo>();
     check::<dyn Store>();
 }
+
+#[test]
+fn country_is_a_code_in_capital_letters() {
+    let country = |region: Option<&str>| {
+        let query = ResolveQuery {
+            region: region.map(str::to_owned),
+            ..ResolveQuery::default()
+        };
+        query.country()
+    };
+
+    assert_eq!(country(None).unwrap(), None);
+    assert_eq!(country(Some("us")).unwrap().as_deref(), Some("US"));
+    for region in ["", "USA", "U1", "é"] {
+        let result = country(Some(region));
+        assert!(matches!(result, Err(Error::Parse(_))), "{result:?}");
+    }
+}

@@ -1,10 +1,10 @@
 use super::super::proto::{AppFileMetadata, DexMetadata, SplitDeliveryData};
-use super::log::Log;
 use super::*;
 use crate::Error;
 use crate::model::{
     Abi, ArtifactKind, Checksum, DownloadArtifact, ReleaseVariant, TrustLevel, VersionQuery,
 };
+use crate::tests::log::Log;
 
 const SHA1: [u8; 20] = [0xfb; 20];
 const SHA256: [u8; 32] = [0xef; 32];
