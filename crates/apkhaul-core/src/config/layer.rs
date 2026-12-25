@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::google_play::{GOOGLE_PLAY, GooglePlayTable};
 use super::{GooglePlayLayer, ProxyUrl};
+use crate::error::without_value;
 use crate::model::DownloadUrl;
 use crate::{Error, Result};
 
@@ -200,17 +201,6 @@ fn parse_toml(text: &str) -> Result<ConfigLayer, String> {
             .map_or(1, |before| before.matches('\n').count() + 1);
         format!("line {line}: {}", without_value(error.message()))
     })
-}
-
-/// Shortens serde's `invalid type: string "…", expected a map` to `expected a map`.
-fn without_value(message: &str) -> &str {
-    if !message.starts_with("invalid type: ") && !message.starts_with("invalid value: ") {
-        return message;
-    }
-    // What follows the last match is ours: a value can only come before it.
-    message
-        .rfind(", expected ")
-        .map_or("invalid value", |at| &message[at + ", ".len()..])
 }
 
 /// Whether a variable is meant for this program. Windows doesn't distinguish the case of names.

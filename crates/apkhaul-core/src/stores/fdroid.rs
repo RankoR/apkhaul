@@ -23,6 +23,7 @@ use tokio::sync::OnceCell;
 use crate::archive::read_signed_jar;
 use crate::error::describe;
 use crate::http::HttpClient;
+use crate::json;
 use crate::model::{
     ArtifactKind, DownloadArtifact, DownloadUrl, PackageId, ReleaseVariant, ResolveQuery,
     ResolvedRelease, TrustLevel, VersionInfo,
@@ -252,7 +253,7 @@ impl FDroid {
         let key = self.repository.fingerprint();
         blocking(move || {
             let content = read_signed_jar(T::JAR, jar, key, T::FILE, MAX_INDEX)?;
-            index::parse(T::FILE, &content)
+            json::parse(T::FILE, &content)
         })
         .await
     }

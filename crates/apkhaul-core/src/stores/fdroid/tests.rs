@@ -641,6 +641,23 @@ async fn name_of_a_file_stays_within_the_repository() {
 }
 
 #[tokio::test]
+async fn error_about_a_malformed_file_does_not_repeat_its_content() {
+    let entry = signed("entry.json", &json!({"timestamp": "hunter2"}), &[&P256]);
+    let mut version = version(1, "1", json!([]));
+    version["file"]["size"] = json!("hunter2");
+    for (files, name) in [
+        (Files::default().with("entry.jar", entry), "entry.json"),
+        (Files::v2(1, &package(&[version])), "index-v2.json"),
+    ] {
+        let repo = Repo::start(files).await;
+        let error = latest(&repo.store(None)).await.unwrap_err().to_string();
+        assert!(error.contains(name), "{error}");
+        assert!(error.contains("expected u64"), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn package_that_is_not_an_apk_is_unsupported() {
     for (name, is_apk) in [("/ota_1.zip", false), ("/apk", false), ("/A.APK", true)] {
         let mut version = version(1, "1", json!([]));
