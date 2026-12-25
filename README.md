@@ -25,4 +25,4 @@ This tool is intended for free apps, archival, security research, and compatibil
 
 ## License
 
-Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)).
+Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)). A few values come from other projects, see [THIRD_PARTY_LICENSES.md](crates/apkhaul-core/THIRD_PARTY_LICENSES.md).

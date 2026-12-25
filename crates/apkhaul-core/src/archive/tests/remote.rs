@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::{app, manifest};
-use crate::archive::{Abis, remote_abis};
+use crate::archive::{Abis, remote_abis, remote_abis_of_splits};
 use crate::model::{Abi, DownloadUrl};
 use crate::tests::server::{Reply, Server, client, config, part, range};
 use crate::tests::zip::Zip;
@@ -349,4 +349,64 @@ async fn code_for_an_unknown_abi_is_an_error() {
     let (result, _) = abis_of(&apk).await;
 
     assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+}
+
+/// Asks about APKs that are files of their own. The names are those of the splits.
+async fn abis_of_files(files: Vec<(&'static str, Zip)>) -> (Result<Option<Abis>>, usize) {
+    let names: Vec<_> = files.iter().map(|(name, _)| *name).collect();
+    let contents: Vec<_> = files.iter().map(|(_, zip)| zip.build()).collect();
+    let server = Server::start(move |_, request| {
+        let index: usize = request.line.rsplit('/').next().unwrap().parse().unwrap();
+        part(&contents[index], request)
+    })
+    .await;
+    let urls: Vec<_> = (0..names.len())
+        .map(|index| DownloadUrl::parse(server.url(&format!("/{index}")).as_str()).unwrap())
+        .collect();
+    let apks: Vec<_> = names.into_iter().zip(&urls).collect();
+    let result = remote_abis_of_splits(&client(&config("")), &apks).await;
+    (result, server.requests().len())
+}
+
+#[tokio::test]
+async fn split_for_an_abi_answers_for_separate_files() {
+    let (result, requests) =
+        abis_of_files(vec![("", app(None)), ("config.arm64_v8a", Zip::new())]).await;
+
+    assert_eq!(found(result), [Abi::Arm64V8a]);
+    assert_eq!(requests, 0);
+}
+
+#[tokio::test]
+async fn separate_files_that_may_have_code_are_looked_into() {
+    let (result, requests) = abis_of_files(vec![
+        ("", app(None).stored("lib/x86/liba.so", "")),
+        ("feature", app(None).stored("lib/arm64-v8a/liba.so", "")),
+        ("config.en", Zip::new()),
+        ("config.xxhdpi", Zip::new()),
+    ])
+    .await;
+
+    assert_eq!(found(result), [Abi::Arm64V8a, Abi::X86]);
+    assert_eq!(requests, 2);
+}
+
+#[tokio::test]
+async fn too_many_separate_files_are_not_looked_into() {
+    for (count, expected) in [(16, Some(16)), (17, None)] {
+        let (result, requests) = abis_of_files(vec![("feature", app(None)); count]).await;
+
+        assert_eq!(result.unwrap().is_some(), expected.is_some());
+        assert_eq!(requests, expected.unwrap_or(0));
+    }
+}
+
+#[tokio::test]
+async fn separate_file_without_ranges_leaves_the_abis_unknown() {
+    let server = Server::start(|_, _| Reply::new(200, "whole file")).await;
+    let url = DownloadUrl::parse(server.url("/").as_str()).unwrap();
+
+    let result = remote_abis_of_splits(&client(&config("")), &[("", &url)]).await;
+
+    assert_eq!(result.unwrap(), None);
 }

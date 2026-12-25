@@ -17,6 +17,7 @@ pub(crate) struct Request {
     /// Method and target.
     pub(crate) line: String,
     headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Request {
@@ -89,6 +90,10 @@ impl Reply {
     pub(crate) fn cut_to(mut self, len: usize) -> Self {
         self.body.truncate(len);
         self
+    }
+
+    pub(crate) fn body(&self) -> &[u8] {
+        &self.body
     }
 
     /// Waits before the response.
@@ -171,14 +176,19 @@ async fn serve(
     if lines.is_empty() {
         return Ok(());
     }
-    let request = Request {
+    let mut request = Request {
         line: lines[0].trim_end_matches(" HTTP/1.1").to_owned(),
         headers: lines[1..]
             .iter()
             .filter_map(|line| line.split_once(':'))
             .map(|(name, value)| (name.to_owned(), value.trim().to_owned()))
             .collect(),
+        body: Vec::new(),
     };
+    if let Some(len) = request.header("content-length") {
+        request.body = vec![0; len.parse().unwrap()];
+        stream.read_exact(&mut request.body).await?;
+    }
     let number = {
         let mut requests = requests.lock().unwrap();
         requests.push(request.clone());
