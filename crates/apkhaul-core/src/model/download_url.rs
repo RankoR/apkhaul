@@ -29,6 +29,24 @@ impl DownloadUrl {
         Ok(Self(url))
     }
 
+    /// The same URL with `https`, for a store that names an unencrypted one although its server
+    /// supports both.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Parse`] if an unencrypted URL has another port than 80, because nothing says that this
+    /// port speaks TLS. The message doesn't repeat the URL.
+    pub(crate) fn encrypted(mut self) -> Result<Self> {
+        let is_plain = self.0.scheme() == "http";
+        // The default port of a scheme is never named, so it changes together with the scheme.
+        if is_plain && (self.0.port().is_some() || self.0.set_scheme("https").is_err()) {
+            return Err(Error::Parse(
+                "download URL is unencrypted and can't be changed to https".into(),
+            ));
+        }
+        Ok(self)
+    }
+
     /// The whole URL. Don't log it or put it into an error.
     #[must_use]
     pub const fn expose(&self) -> &Url {

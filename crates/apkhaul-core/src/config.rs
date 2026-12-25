@@ -70,6 +70,7 @@ use serde::Serialize;
 use crate::stores::fdroid::Repository;
 use crate::{Error, Result};
 
+pub(crate) use galaxy_store::{GALAXY_STORE, GALAXY_STORE_SDK};
 pub use galaxy_store::{GalaxyStoreConfig, GalaxyStoreLayer};
 pub(crate) use google_play::GOOGLE_PLAY;
 pub use google_play::{GooglePlayConfig, GooglePlayLayer};

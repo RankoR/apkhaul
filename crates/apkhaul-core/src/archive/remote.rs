@@ -7,7 +7,7 @@ use super::abis::is_resource_split;
 use super::zip::{End, Entry, MAX_TAIL, STORED};
 use super::{ANDROID_MANIFEST, Abis, in_entry, nested_apk, not_an_apk};
 use crate::http::{ContentRange, Failure, HttpClient, Retries, request_failed};
-use crate::model::DownloadUrl;
+use crate::model::{Abi, DownloadUrl, PackageId};
 use crate::{Error, Result};
 
 /// Most APKs of a package that are looked into. Each one takes one to four requests.
@@ -66,6 +66,38 @@ pub async fn remote_abis(client: &HttpClient, url: &DownloadUrl) -> Result<Optio
         abis.extend(found);
     }
     Ok(Some(abis))
+}
+
+/// Makes sure that the only build a store has for a query runs on one of the requested ABIs, for a
+/// store that doesn't say which ones it supports. Returns them, or an empty list if the query accepts
+/// any, because then there is no need for a request.
+///
+/// # Errors
+///
+/// - [`Error::ArchNotAvailable`] if it runs on none of them
+/// - [`Error::Unsupported`] if its ABIs can't be found out
+/// - what [`remote_abis`] returns if it fails
+pub(crate) async fn matching_abis(
+    client: &HttpClient,
+    app_id: &PackageId,
+    requested: &[Abi],
+    url: &DownloadUrl,
+) -> Result<Vec<Abi>> {
+    if requested.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(abis) = remote_abis(client, url).await? else {
+        return Err(Error::Unsupported(format!(
+            "finding out the ABIs of {app_id} before the download"
+        )));
+    };
+    if !requested.iter().any(|abi| abis.supports(*abi)) {
+        return Err(Error::ArchNotAvailable {
+            package: app_id.clone(),
+            requested: requested.to_vec(),
+        });
+    }
+    Ok(abis.into())
 }
 
 /// Finds out which ABIs a package supports whose APKs are single files on a server, given by the
