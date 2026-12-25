@@ -7,12 +7,12 @@ mod tests;
 
 use async_trait::async_trait;
 
-use crate::archive::{matching_abis, remote_abis_of_splits};
+use crate::archive::{matching_abis, remote_abis_of_artifacts};
 use crate::config::{Config, TAPTAP, TapTapRegion};
 use crate::http::HttpClient;
 use crate::model::{
-    Abi, ArtifactKind, DownloadArtifact, PackageId, ReleaseVariant, ResolveQuery, ResolvedRelease,
-    TrustLevel, VersionInfo, VersionQuery,
+    Abi, DownloadArtifact, PackageId, ReleaseVariant, ResolveQuery, ResolvedRelease, TrustLevel,
+    VersionInfo, VersionQuery,
 };
 use crate::store::{Store, StoreCapabilities};
 use crate::{Error, Result};
@@ -201,24 +201,20 @@ impl TapTap {
         requested: Abi,
         artifacts: &[DownloadArtifact],
     ) -> Result<Option<Vec<Abi>>> {
-        let apks: Vec<_> = artifacts
-            .iter()
-            .filter(|file| matches!(file.kind, ArtifactKind::Apk | ArtifactKind::SplitApk))
-            .map(|file| (file.name.as_deref().unwrap_or_default(), &file.url))
-            .collect();
-        match remote_abis_of_splits(self.api.client(), &apks).await? {
-            Some(abis) if query.abis.is_empty() || abis.supports(requested) => {
-                Ok(Some(abis.into()))
-            }
-            Some(_) => {
-                tracing::debug!(%app_id, %requested, "the store sent a build for another ABI");
-                Ok(None)
-            }
-            None if query.abis.is_empty() => Ok(Some(Vec::new())),
-            None => Err(Error::Unsupported(format!(
-                "finding out the ABIs of {app_id} before the download"
-            ))),
+        let abis = remote_abis_of_artifacts(self.api.client(), artifacts).await?;
+        if query.abis.is_empty() {
+            return Ok(Some(abis));
         }
+        if abis.is_empty() {
+            return Err(Error::Unsupported(format!(
+                "finding out the ABIs of {app_id} before the download"
+            )));
+        }
+        if abis.contains(&requested) || abis.contains(&Abi::Universal) {
+            return Ok(Some(abis));
+        }
+        tracing::debug!(%app_id, %requested, "the store sent a build for another ABI");
+        Ok(None)
     }
 }
 

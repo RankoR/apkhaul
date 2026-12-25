@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{app, manifest};
-use crate::archive::{Abis, matching_abis, remote_abis, remote_abis_of_splits};
-use crate::model::{Abi, DownloadUrl};
+use crate::archive::{Abis, matching_abis, remote_abis, remote_abis_of_artifacts};
+use crate::model::{Abi, ArtifactKind, DownloadArtifact, DownloadUrl};
 use crate::tests::server::{Reply, Request, Server, client, config, part, range};
 use crate::tests::zip::Zip;
 use crate::{Error, Result};
@@ -415,8 +415,18 @@ async fn code_for_an_unknown_abi_is_an_error() {
     assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
 }
 
+fn artifact(kind: ArtifactKind, name: &str, server: &Server, path: &str) -> DownloadArtifact {
+    DownloadArtifact {
+        kind,
+        name: (!name.is_empty()).then(|| name.into()),
+        url: DownloadUrl::parse(server.url(path).as_str()).unwrap(),
+        size: None,
+        checksums: Vec::new(),
+    }
+}
+
 /// Asks about APKs that are files of their own. The names are those of the splits.
-async fn abis_of_files(files: Vec<(&'static str, Zip)>) -> (Result<Option<Abis>>, usize) {
+async fn abis_of_files(files: Vec<(&'static str, Zip)>) -> (Result<Vec<Abi>>, usize) {
     let names: Vec<_> = files.iter().map(|(name, _)| *name).collect();
     let contents: Vec<_> = files.iter().map(|(_, zip)| zip.build()).collect();
     let server = Server::start(move |_, request| {
@@ -424,11 +434,25 @@ async fn abis_of_files(files: Vec<(&'static str, Zip)>) -> (Result<Option<Abis>>
         part(&contents[index], request)
     })
     .await;
-    let urls: Vec<_> = (0..names.len())
-        .map(|index| DownloadUrl::parse(server.url(&format!("/{index}")).as_str()).unwrap())
+    let mut artifacts: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let kind = match *name {
+                "" => ArtifactKind::Apk,
+                _ => ArtifactKind::SplitApk,
+            };
+            artifact(kind, name, &server, &format!("/{index}"))
+        })
         .collect();
-    let apks: Vec<_> = names.into_iter().zip(&urls).collect();
-    let result = remote_abis_of_splits(&client(&config("")), &apks).await;
+    // Has no code, whatever its name is.
+    artifacts.push(artifact(
+        ArtifactKind::Obb,
+        "config.x86_64",
+        &server,
+        "/obb",
+    ));
+    let result = remote_abis_of_artifacts(&client(&config("")), &artifacts).await;
     (result, server.requests().len())
 }
 
@@ -437,7 +461,7 @@ async fn split_for_an_abi_answers_for_separate_files() {
     let (result, requests) =
         abis_of_files(vec![("", app(None)), ("config.arm64_v8a", Zip::new())]).await;
 
-    assert_eq!(found(result), [Abi::Arm64V8a]);
+    assert_eq!(result.unwrap(), [Abi::Arm64V8a]);
     assert_eq!(requests, 0);
 }
 
@@ -451,7 +475,7 @@ async fn separate_files_that_may_have_code_are_looked_into() {
     ])
     .await;
 
-    assert_eq!(found(result), [Abi::Arm64V8a, Abi::X86]);
+    assert_eq!(result.unwrap(), [Abi::Arm64V8a, Abi::X86]);
     assert_eq!(requests, 2);
 }
 
@@ -460,7 +484,8 @@ async fn too_many_separate_files_are_not_looked_into() {
     for (count, expected) in [(16, Some(16)), (17, None)] {
         let (result, requests) = abis_of_files(vec![("feature", app(None)); count]).await;
 
-        assert_eq!(result.unwrap().is_some(), expected.is_some());
+        let abis = expected.map(|_| Abi::Universal);
+        assert_eq!(result.unwrap(), Vec::from_iter(abis));
         assert_eq!(requests, expected.unwrap_or(0));
     }
 }
@@ -468,11 +493,11 @@ async fn too_many_separate_files_are_not_looked_into() {
 #[tokio::test]
 async fn separate_file_without_ranges_leaves_the_abis_unknown() {
     let server = Server::start(|_, _| Reply::new(200, "whole file")).await;
-    let url = DownloadUrl::parse(server.url("/").as_str()).unwrap();
+    let file = artifact(ArtifactKind::Apk, "", &server, "/");
 
-    let result = remote_abis_of_splits(&client(&config("")), &[("", &url)]).await;
+    let result = remote_abis_of_artifacts(&client(&config("")), &[file]).await;
 
-    assert_eq!(result.unwrap(), None);
+    assert_eq!(result.unwrap(), []);
 }
 
 /// Checks an APK with code for ARM against these ABIs, and returns the number of requests too.
