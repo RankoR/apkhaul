@@ -7,7 +7,7 @@ use super::abis::is_resource_split;
 use super::zip::{End, Entry, MAX_TAIL, STORED};
 use super::{ANDROID_MANIFEST, Abis, in_entry, nested_apk, not_an_apk};
 use crate::http::{ContentRange, Failure, HttpClient, Retries, request_failed};
-use crate::model::{Abi, DownloadUrl, PackageId};
+use crate::model::{Abi, ArtifactKind, DownloadArtifact, DownloadUrl, PackageId};
 use crate::{Error, Result};
 
 /// Most APKs of a package that are looked into. Each one takes one to four requests.
@@ -100,33 +100,38 @@ pub(crate) async fn matching_abis(
     Ok(abis.into())
 }
 
-/// Finds out which ABIs a package supports whose APKs are single files on a server, given by the
-/// name of the split and the URL. The name of the base APK is empty.
+/// Finds out which ABIs a release supports whose files are single files on a server. The name of each
+/// split APK has to be the one that the store gave it. The result is empty if it can't be found out.
 ///
 /// This works like [`remote_abis`] for an XAPK: the splits for single ABIs hold all native code, so
 /// the APKs are looked into only if there are no such splits.
-pub(crate) async fn remote_abis_of_splits(
+pub(crate) async fn remote_abis_of_artifacts(
     client: &HttpClient,
-    apks: &[(&str, &DownloadUrl)],
-) -> Result<Option<Abis>> {
+    artifacts: &[DownloadArtifact],
+) -> Result<Vec<Abi>> {
+    let apks: Vec<_> = artifacts
+        .iter()
+        .filter(|file| matches!(file.kind, ArtifactKind::Apk | ArtifactKind::SplitApk))
+        .map(|file| (file.name.as_deref().unwrap_or_default(), &file.url))
+        .collect();
     let mut abis = Abis::of_splits(apks.iter().map(|(name, _)| *name));
     if !abis.is_empty() {
-        return Ok(Some(abis));
+        return Ok(abis.into());
     }
     let with_code: Vec<_> = apks
         .iter()
         .filter(|(name, _)| !is_resource_split(name))
         .collect();
     if with_code.is_empty() || with_code.len() > MAX_NESTED {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     for (_, url) in with_code {
         let Some(found) = remote_abis(client, url).await? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         abis.extend(found);
     }
-    Ok(Some(abis))
+    Ok(abis.into())
 }
 
 /// What a server makes of a request for a part of a file.

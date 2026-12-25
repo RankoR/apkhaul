@@ -11,11 +11,9 @@ use super::proto::{
     SplitDeliveryData,
 };
 use super::session::{Answer, Failure, Session};
-use crate::archive::remote_abis_of_splits;
 use crate::config::GooglePlayConfig;
-use crate::http::HttpClient;
 use crate::model::{
-    Abi, ArtifactKind, Checksum, DownloadArtifact, DownloadUrl, PackageId, VersionQuery,
+    ArtifactKind, Checksum, DownloadArtifact, DownloadUrl, PackageId, VersionQuery,
 };
 use crate::{Error, Result};
 
@@ -157,20 +155,6 @@ impl Session {
             Answer::NotFound => Err(not_delivered(app_id, version_code).into()),
         }
     }
-}
-
-/// Finds out which ABIs the APKs support.
-pub(super) async fn find_abis(
-    client: &HttpClient,
-    artifacts: &[DownloadArtifact],
-) -> Result<Vec<Abi>> {
-    let apks: Vec<_> = artifacts
-        .iter()
-        .filter(|file| matches!(file.kind, ArtifactKind::Apk | ArtifactKind::SplitApk))
-        .map(|file| (file.name.as_deref().unwrap_or_default(), &file.url))
-        .collect();
-    let abis = remote_abis_of_splits(client, &apks).await?;
-    Ok(abis.map(Vec::from).unwrap_or_default())
 }
 
 fn check_available(app_id: &PackageId, item: &Item) -> Result<()> {

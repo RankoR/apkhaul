@@ -23,6 +23,7 @@ use url::Url;
 
 pub use auth::exchange_oauth_token;
 
+use crate::archive::remote_abis_of_artifacts;
 use crate::config::{Config, GOOGLE_PLAY, GooglePlayConfig};
 use crate::http::{HttpClient, Response};
 use crate::model::{
@@ -33,7 +34,7 @@ use crate::store::{Store, StoreCapabilities};
 use crate::{Error, Result};
 
 use auth::Account;
-use delivery::{Package, find_abis};
+use delivery::Package;
 use device::{Device, Devices};
 use session::{Api, Failure, Session, content_type};
 
@@ -215,7 +216,7 @@ impl Store for GooglePlay {
         let package = self.find_package(app_id, version, &device, &locale).await?;
 
         // The device already limits what Google delivers, but nothing in the answer says so.
-        let abis = find_abis(&self.client, &package.artifacts).await?;
+        let abis = remote_abis_of_artifacts(&self.client, &package.artifacts).await?;
         let runs = |abi: &Abi| abis.contains(abi) || abis.contains(&Abi::Universal);
         if !query.abis.is_empty() && !abis.is_empty() && !query.abis.iter().any(runs) {
             return Err(Error::ArchNotAvailable {
