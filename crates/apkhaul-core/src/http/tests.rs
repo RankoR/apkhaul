@@ -614,6 +614,84 @@ async fn refusal_is_readable_if_the_caller_asks_for_it() {
     );
 }
 
+#[tokio::test]
+async fn each_attempt_can_have_another_request() {
+    let server = Server::start(|number, _| match number {
+        0 => Reply::new(503, ""),
+        1 => Reply::hang_up(),
+        _ => Reply::new(200, "done"),
+    })
+    .await;
+    let client = client(&config(""));
+    let made = AtomicUsize::new(0);
+    let request = || {
+        let number = made.fetch_add(1, Ordering::Relaxed);
+        let url = server.url(&format!("/{number}"));
+        Ok(client.request(Method::GET, url).build().unwrap())
+    };
+
+    let response = client.fetch_each(request, 1024, &[]).await.unwrap();
+
+    assert_eq!(response.body, b"done");
+    let requests = server.requests();
+    let lines: Vec<_> = requests.iter().map(|it| it.line.as_str()).collect();
+    assert_eq!(lines, ["GET /0", "GET /1", "GET /2"]);
+    for request in &requests {
+        assert_eq!(request.header("accept-encoding"), Some("gzip"));
+    }
+}
+
+#[tokio::test]
+async fn request_that_can_not_be_made_is_not_sent() {
+    let server = Server::start(|_, _| Reply::new(200, "")).await;
+    let client = client(&config("stores.test.max_concurrent_requests = 1"));
+    let made = AtomicUsize::new(0);
+    let request = || {
+        made.fetch_add(1, Ordering::Relaxed);
+        Err(Error::Parse("no request".into()))
+    };
+
+    let result = client.fetch_each(request, 1024, &[]).await;
+
+    assert!(matches!(result, Err(Error::Parse(_))), "{result:?}");
+    assert_eq!(made.load(Ordering::Relaxed), 1);
+    assert!(server.requests().is_empty());
+    // Its slot is free again.
+    let next = tokio::time::timeout(Duration::from_secs(30), get(&client, server.url("/"))).await;
+    next.unwrap().unwrap();
+}
+
+/// Starts a request that has to wait, and makes sure that it isn't even made.
+async fn assert_not_made_yet(client: &HttpClient, server: &Server) {
+    let made = AtomicUsize::new(0);
+    let request = || {
+        made.fetch_add(1, Ordering::Relaxed);
+        let request = client.request(Method::GET, server.url("/"));
+        Ok(request.build().unwrap())
+    };
+
+    let request = client.fetch_each(request, 1024, &[]);
+    let result = tokio::time::timeout(Duration::from_millis(50), request).await;
+
+    assert!(result.is_err());
+    assert_eq!(made.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn request_is_made_only_when_it_may_be_sent() {
+    let server = Server::start(|_, _| Reply::new(200, "")).await;
+
+    let one_at_a_time = client(&config("stores.test.max_concurrent_requests = 1"));
+    let request = one_at_a_time.request(Method::GET, server.url("/"));
+    let other = one_at_a_time.send(request.build().unwrap()).await.unwrap();
+    assert_not_made_yet(&one_at_a_time, &server).await;
+    drop(other);
+
+    let slow = client(&config("stores.test.min_request_interval_ms = 60000"));
+    get(&slow, server.url("/")).await.unwrap();
+    assert_not_made_yet(&slow, &server).await;
+}
+
 #[test]
 fn redirect_must_not_drop_encryption() {
     let https: Url = "https://store.example/".parse().unwrap();

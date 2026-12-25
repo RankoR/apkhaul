@@ -155,9 +155,19 @@ impl HttpClient {
         max_len: usize,
         refusals: &[StatusCode],
     ) -> Result<Response> {
-        let mut request = request.build().map_err(request_failed)?;
-        let encoding = request.headers_mut().entry(ACCEPT_ENCODING);
-        encoding.or_insert(HeaderValue::from_static("gzip"));
+        let request = request.build().map_err(request_failed)?;
+        self.fetch_each(|| copy(&request), max_len, refusals).await
+    }
+
+    /// Like [`fetch_with_refusals`](Self::fetch_with_refusals), but `request` makes another request
+    /// for each attempt, and only when it may be sent. This is for a store that rejects a signature
+    /// that it has seen before or that is too old.
+    pub(crate) async fn fetch_each(
+        &self,
+        request: impl Fn() -> Result<Request>,
+        max_len: usize,
+        refusals: &[StatusCode],
+    ) -> Result<Response> {
         let mut retries = Retries::new(self.retry);
         loop {
             match self.try_fetch(&request, max_len, refusals).await {
@@ -169,11 +179,17 @@ impl HttpClient {
 
     async fn try_fetch(
         &self,
-        request: &Request,
+        request: impl Fn() -> Result<Request>,
         max_len: usize,
         refusals: &[StatusCode],
     ) -> Result<Response, Failure> {
-        let mut response = self.send_with_refusals(copy(request)?, refusals).await?;
+        let request = || {
+            let mut request = request()?;
+            let encoding = request.headers_mut().entry(ACCEPT_ENCODING);
+            encoding.or_insert(HeaderValue::from_static("gzip"));
+            Ok(request)
+        };
+        let mut response = self.send_with_refusals(request, refusals).await?;
         let status = response.status();
         let too_long = || Error::Http {
             status: Some(status.as_u16()),
@@ -232,12 +248,12 @@ impl HttpClient {
 
     /// Sends a request once and checks the status.
     pub(crate) async fn send(&self, request: Request) -> Result<OpenResponse, Failure> {
-        self.send_with_refusals(request, &[]).await
+        self.send_with_refusals(|| Ok(request), &[]).await
     }
 
     async fn send_with_refusals(
         &self,
-        request: Request,
+        request: impl FnOnce() -> Result<Request>,
         refusals: &[StatusCode],
     ) -> Result<OpenResponse, Failure> {
         let permit = Arc::clone(&self.permits)
@@ -247,6 +263,8 @@ impl HttpClient {
         if let Some(pace) = &self.pace {
             pace.wait().await;
         }
+        // Not before, because a signature gets old while the request waits for its turn.
+        let request = request()?;
         let response = self.client.execute(request).await.map_err(|error| {
             if is_rejected_by_proxy(&error) {
                 return proxy_auth_required().into();
