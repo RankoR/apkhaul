@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
+use super::galaxy_store::{GALAXY_STORE, GalaxyStoreTable};
 use super::google_play::{GOOGLE_PLAY, GooglePlayTable};
-use super::{GooglePlayLayer, ProxyUrl};
+use super::{GalaxyStoreLayer, GooglePlayLayer, ProxyUrl};
 use crate::error::without_value;
 use crate::model::DownloadUrl;
 use crate::{Error, Result};
@@ -28,6 +29,8 @@ pub struct ConfigLayer {
     pub repositories: BTreeMap<String, RepositoryLayer>,
     /// The options in `[stores.google-play]` that other stores don't have.
     pub google_play: GooglePlayLayer,
+    /// The options in `[stores.galaxy-store]` that other stores don't have.
+    pub galaxy_store: GalaxyStoreLayer,
 }
 
 /// The configuration file.
@@ -46,6 +49,7 @@ impl From<File> for ConfigLayer {
             stores: file.stores.common,
             repositories: file.repositories,
             google_play: file.stores.google_play,
+            galaxy_store: file.stores.galaxy_store,
         }
     }
 }
@@ -55,6 +59,7 @@ impl From<File> for ConfigLayer {
 struct Stores {
     common: BTreeMap<String, StoreLayer>,
     google_play: GooglePlayLayer,
+    galaxy_store: GalaxyStoreLayer,
 }
 
 impl<'de> Deserialize<'de> for Stores {
@@ -71,12 +76,18 @@ impl<'de> Deserialize<'de> for Stores {
             fn visit_map<A: MapAccess<'de>>(self, mut tables: A) -> Result<Stores, A::Error> {
                 let mut stores = Stores::default();
                 while let Some(id) = tables.next_key::<String>()? {
-                    let common = if id == GOOGLE_PLAY {
-                        let (common, own) = tables.next_value::<GooglePlayTable>()?.into();
-                        stores.google_play = own;
-                        common
-                    } else {
-                        tables.next_value()?
+                    let common = match id.as_str() {
+                        GOOGLE_PLAY => {
+                            let (common, own) = tables.next_value::<GooglePlayTable>()?.into();
+                            stores.google_play = own;
+                            common
+                        }
+                        GALAXY_STORE => {
+                            let (common, own) = tables.next_value::<GalaxyStoreTable>()?.into();
+                            stores.galaxy_store = own;
+                            common
+                        }
+                        _ => tables.next_value()?,
                     };
                     stores.common.insert(id, common);
                 }
@@ -167,6 +178,7 @@ impl ConfigLayer {
             user_agent: upper.network.user_agent.or(self.network.user_agent),
         };
         self.google_play = self.google_play.overridden_by(upper.google_play);
+        self.galaxy_store = self.galaxy_store.overridden_by(upper.galaxy_store);
         for (id, store) in upper.stores {
             let lower = self.stores.entry(id).or_default();
             *lower = StoreLayer {
@@ -191,7 +203,7 @@ impl ConfigLayer {
     }
 }
 
-/// Reads the text without repeating any value in the message, because it may hold a credential.
+/// Reads the text. The message repeats no value that may hold a credential, only an unknown ABI.
 fn parse_toml(text: &str) -> Result<ConfigLayer, String> {
     toml::from_str(text).map_err(|error: toml::de::Error| {
         // Unlike `message`, the `Display` form also quotes the whole line.
