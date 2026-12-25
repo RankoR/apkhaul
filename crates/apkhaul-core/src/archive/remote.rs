@@ -10,7 +10,7 @@ use crate::http::{ContentRange, Failure, HttpClient, Retries, request_failed};
 use crate::model::DownloadUrl;
 use crate::{Error, Result};
 
-/// Most APKs of a package that are looked into. Each one takes two or three requests.
+/// Most APKs of a package that are looked into. Each one takes one to four requests.
 const MAX_NESTED: usize = 16;
 
 /// Finds out which ABIs an APK or XAPK supports without downloading it.
@@ -97,6 +97,16 @@ pub(crate) async fn remote_abis_of_splits(
     Ok(Some(abis))
 }
 
+/// What a server makes of a request for a part of a file.
+enum Answer {
+    /// Size of the file, and the part.
+    Part(u64, Vec<u8>),
+    /// It refuses the range.
+    Refused,
+    /// It sends anything else than such a part.
+    Other,
+}
+
 /// A file on a server that supports range requests.
 struct RemoteFile<'a> {
     client: &'a HttpClient,
@@ -111,7 +121,19 @@ impl<'a> RemoteFile<'a> {
             range.start == range.total.saturating_sub(MAX_TAIL) && range.last == range.total - 1
         };
         let tail = request(client, url, &format!("bytes=-{MAX_TAIL}"), is_tail).await?;
-        Ok(tail.map(|(size, tail)| (Self { client, url, size }, tail)))
+        match tail {
+            Answer::Part(size, tail) => return Ok(Some((Self { client, url, size }, tail))),
+            Answer::Other => return Ok(None),
+            // Google's servers refuse every range without a start.
+            Answer::Refused => {}
+        }
+        let is_first = |range: ContentRange| (range.start, range.last) == (0, 0);
+        let Answer::Part(size, _) = request(client, url, "bytes=0-0", is_first).await? else {
+            return Ok(None);
+        };
+        let file = Self { client, url, size };
+        let tail = file.read(size.saturating_sub(MAX_TAIL)..size).await?;
+        Ok(tail.map(|tail| (file, tail)))
     }
 
     async fn read(&self, range: Range<u64>) -> Result<Option<Vec<u8>>> {
@@ -124,8 +146,10 @@ impl<'a> RemoteFile<'a> {
             total: self.size,
         };
         let header = format!("bytes={}-{}", wanted.start, wanted.last);
-        let part = request(self.client, self.url, &header, |range| range == wanted).await?;
-        Ok(part.map(|(_, data)| data))
+        match request(self.client, self.url, &header, |range| range == wanted).await? {
+            Answer::Part(_, data) => Ok(Some(data)),
+            Answer::Refused | Answer::Other => Ok(None),
+        }
     }
 
     /// Reads which files are in the archive that this part of the file is. The end of the archive
@@ -174,25 +198,24 @@ impl<'a> RemoteFile<'a> {
     }
 }
 
-/// Requests a part of a file. Returns the size of the file and the part, or `None` if the server
-/// sends anything else than such a part.
 async fn request(
     client: &HttpClient,
     url: &DownloadUrl,
     range: &str,
     is_wanted: impl Fn(ContentRange) -> bool,
-) -> Result<Option<(u64, Vec<u8>)>> {
+) -> Result<Answer> {
     let mut retries = Retries::new(client.retry_policy());
     loop {
         match try_request(client, url, range, &is_wanted).await {
-            Ok(None) => {
-                tracing::debug!(
-                    range,
-                    "the server didn't send the requested range of the same file"
-                );
-                return Ok(None);
+            Ok(answer) => {
+                if !matches!(answer, Answer::Part(..)) {
+                    tracing::debug!(
+                        range,
+                        "the server didn't send the requested range of the same file"
+                    );
+                }
+                return Ok(answer);
             }
-            Ok(part) => return Ok(part),
             Err(failure) => retries.wait_after(failure).await?,
         }
     }
@@ -203,7 +226,7 @@ async fn try_request(
     url: &DownloadUrl,
     range: &str,
     is_wanted: impl Fn(ContentRange) -> bool,
-) -> Result<Option<(u64, Vec<u8>)>, Failure> {
+) -> Result<Answer, Failure> {
     // Compression would make ranges meaningless.
     let request = client
         .request(Method::GET, url.expose().clone())
@@ -212,28 +235,28 @@ async fn try_request(
         .build()
         .map_err(request_failed)?;
     let mut response = match client.send(request).await {
-        Err(failure) if failure.is_range_not_satisfiable() => return Ok(None),
+        Err(failure) if failure.is_range_not_satisfiable() => return Ok(Answer::Refused),
         response => response?,
     };
     match response.status() {
         StatusCode::PARTIAL_CONTENT if response.check_not_compressed().is_ok() => {}
         // The body of the latter is the whole file, which must not be read.
-        StatusCode::PARTIAL_CONTENT | StatusCode::OK => return Ok(None),
+        StatusCode::PARTIAL_CONTENT | StatusCode::OK => return Ok(Answer::Other),
         _ => return Err(response.unexpected("sent no file").into()),
     }
     let Some(range) = response.content_range().filter(|range| is_wanted(*range)) else {
-        return Ok(None);
+        return Ok(Answer::Other);
     };
     let len = range.last - range.start + 1;
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         data.extend_from_slice(chunk.as_ref());
         if data.len() as u64 > len {
-            return Ok(None);
+            return Ok(Answer::Other);
         }
     }
     if data.len() as u64 != len {
         return Err(Failure::new(response.unexpected("sent too little"), true));
     }
-    Ok(Some((range.total, data)))
+    Ok(Answer::Part(range.total, data))
 }
