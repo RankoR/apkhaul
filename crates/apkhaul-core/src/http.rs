@@ -58,6 +58,8 @@ pub(crate) struct OpenResponse {
 pub(crate) struct ContentRange {
     /// Offset of the first byte.
     pub(crate) start: u64,
+    /// Offset of the last byte.
+    pub(crate) last: u64,
     /// Size of the whole file.
     pub(crate) total: u64,
 }
@@ -215,7 +217,7 @@ impl OpenResponse {
         let (range, total) = range.strip_prefix("bytes ")?.split_once('/')?;
         let (start, last) = range.split_once('-')?;
         let (start, last, total) = (start.parse().ok()?, last.parse().ok()?, total.parse().ok()?);
-        (start <= last && last < total).then_some(ContentRange { start, total })
+        (start <= last && last < total).then_some(ContentRange { start, last, total })
     }
 
     /// Fails if the body isn't the file as it is, although that was requested.

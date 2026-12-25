@@ -54,6 +54,17 @@ impl Failure {
         }
     }
 
+    /// Whether the server rejects the requested range.
+    pub(crate) const fn is_range_not_satisfiable(&self) -> bool {
+        matches!(
+            self.error,
+            Error::Http {
+                status: Some(416),
+                ..
+            }
+        )
+    }
+
     pub(super) fn retry_after(self, retry_after: Option<Duration>) -> Self {
         Self {
             retry_after,

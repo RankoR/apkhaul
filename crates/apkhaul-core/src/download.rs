@@ -250,7 +250,7 @@ async fn request_rest(
         }
     }
     let response = match client.send(builder.build().map_err(request_failed)?).await {
-        Err(failure) if continued && is_range_not_satisfiable(&failure.error) => {
+        Err(failure) if continued && failure.is_range_not_satisfiable() => {
             partial.restart(None).await?;
             return Err(Failure::new(failure.error, true));
         }
@@ -283,16 +283,6 @@ fn continued_size(response: &OpenResponse, partial: &Partial) -> Option<u64> {
 fn strong_etag(headers: &HeaderMap) -> Option<String> {
     let etag = headers.get(ETAG)?.to_str().ok()?;
     etag.starts_with('"').then(|| etag.to_owned())
-}
-
-const fn is_range_not_satisfiable(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Http {
-            status: Some(416),
-            ..
-        }
-    )
 }
 
 async fn exists(path: &Path) -> Result<bool> {
