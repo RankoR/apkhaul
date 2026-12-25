@@ -2,7 +2,10 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::num::{NonZeroU32, NonZeroU64};
 
-use super::{Config, ConfigLayer, InvalidProxyUrl, NetworkLayer, ProxyUrl, TapTapRegion};
+use super::{
+    Config, ConfigLayer, GetAppsRegion, InvalidProxyUrl, NetworkLayer, ProxyUrl, TapTapRegion,
+    XiaomiGetAppsLayer,
+};
 use crate::Error;
 use crate::model::Abi;
 
@@ -15,6 +18,7 @@ const STORES: &[&str] = &[
     "galaxy-store",
     "google-play",
     "taptap",
+    "xiaomi-getapps",
 ];
 
 fn env(vars: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
@@ -260,7 +264,7 @@ fn added_repository_is_a_store() {
     let misspelled = format!("{mine}[stores.mime]");
     let message = invalid_config(load(&misspelled, NO_ENV, ConfigLayer::default()));
     let known = "f-droid, first, galaxy-store, google-play, guardianproject, izzyondroid, microg, \
-                 mine, second, taptap, third";
+                 mine, second, taptap, third, xiaomi-getapps";
     assert!(message.ends_with(known), "{message}");
     let taken = mine.replace("mine", "second");
     let message = invalid_config(load(&taken, NO_ENV, ConfigLayer::default()));
@@ -944,6 +948,46 @@ fn malformed_options_of_taptap_are_rejected() {
             "[stores.f-droid]\nregion = 'cn'",
             "line 2: unknown field `region`",
         ),
+    ] {
+        let message = invalid_config(load(text, NO_ENV, ConfigLayer::default()));
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+    }
+}
+
+#[test]
+fn region_of_xiaomi_getapps_has_a_default_and_can_be_overridden() {
+    let region = |text: &str, cli| load(text, NO_ENV, cli).unwrap().xiaomi_getapps.region;
+    let cli = |region| ConfigLayer {
+        xiaomi_getapps: XiaomiGetAppsLayer { region },
+        ..ConfigLayer::default()
+    };
+    let file = "[stores.xiaomi-getapps]\nregion = 'global'\nmax_concurrent_requests = 1";
+
+    assert_eq!(region("", cli(None)), GetAppsRegion::Cn);
+    assert_eq!(region(file, cli(None)), GetAppsRegion::Global);
+    let upper = Some(GetAppsRegion::Cn);
+    assert_eq!(region(file, cli(upper)), GetAppsRegion::Cn);
+    assert_eq!(region("", cli(upper)), GetAppsRegion::Cn);
+
+    let config = load(file, NO_ENV, cli(None)).unwrap();
+    let store = config.store("xiaomi-getapps");
+    assert_eq!(store.max_concurrent_requests.get(), 1);
+}
+
+#[test]
+fn malformed_options_of_xiaomi_getapps_are_errors() {
+    for (text, expected) in [
+        (
+            "[stores.xiaomi-getapps]\nregion = 'hunter2'",
+            "line 2: expected",
+        ),
+        ("[stores.xiaomi-getapps]\nregion = 1", "line 2: "),
+        (
+            "[stores.xiaomi-getapps]\ncountry = 'x'",
+            "unknown field `country`",
+        ),
+        ("[stores.f-droid]\nregion = 'cn'", "unknown field `region`"),
     ] {
         let message = invalid_config(load(text, NO_ENV, ConfigLayer::default()));
         assert!(message.contains(expected), "{message}");

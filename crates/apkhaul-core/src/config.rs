@@ -30,6 +30,7 @@
 //! | `stores.galaxy-store.csc` | | `DBT` |
 //! | `stores.galaxy-store.arch` | | `arm64-v8a` |
 //! | `stores.taptap.region` | | `global` |
+//! | `stores.xiaomi-getapps.region` | | `cn` |
 //! | `repositories.<id>.url` | | |
 //! | `repositories.<id>.fingerprint` | | |
 //! | `repositories.<id>.mirrors` | | none |
@@ -57,6 +58,7 @@ mod layer;
 mod proxy;
 mod secret;
 mod taptap;
+mod xiaomi_getapps;
 
 #[cfg(test)]
 mod tests;
@@ -81,6 +83,7 @@ pub use proxy::{InvalidProxyUrl, ProxyUrl};
 pub use secret::{InvalidSecret, Secret};
 pub(crate) use taptap::TAPTAP;
 pub use taptap::{TapTapConfig, TapTapLayer, TapTapRegion};
+pub use xiaomi_getapps::{GetAppsRegion, XiaomiGetAppsConfig, XiaomiGetAppsLayer};
 
 // The compiler evaluates these `unwrap`s, so they can't panic at run time.
 const DEFAULT_CONNECT_TIMEOUT_SECS: NonZeroU64 = NonZeroU64::new(10).unwrap();
@@ -104,6 +107,8 @@ pub struct Config {
     pub galaxy_store: GalaxyStoreConfig,
     /// Options that only TapTap has, from its `[stores.taptap]` table.
     pub taptap: TapTapConfig,
+    /// Options that only Xiaomi GetApps has, from its `[stores.xiaomi-getapps]` table.
+    pub xiaomi_getapps: XiaomiGetAppsConfig,
 }
 
 /// Effective options shared by all requests.
@@ -206,6 +211,7 @@ impl From<ConfigLayer> for Config {
             google_play,
             galaxy_store,
             taptap,
+            xiaomi_getapps,
         } = layer;
         Self {
             network: NetworkConfig {
@@ -228,6 +234,7 @@ impl From<ConfigLayer> for Config {
             google_play: google_play.into(),
             galaxy_store: galaxy_store.into(),
             taptap: taptap.into(),
+            xiaomi_getapps: xiaomi_getapps.into(),
         }
     }
 }
