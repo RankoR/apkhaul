@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::num::{NonZeroU32, NonZeroU64};
 
-use super::{Config, ConfigLayer, InvalidProxyUrl, NetworkLayer, ProxyUrl};
+use super::{Config, ConfigLayer, InvalidProxyUrl, NetworkLayer, ProxyUrl, TapTapRegion};
 use crate::Error;
 use crate::model::Abi;
 
@@ -14,6 +14,7 @@ const STORES: &[&str] = &[
     "f-droid",
     "galaxy-store",
     "google-play",
+    "taptap",
 ];
 
 fn env(vars: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
@@ -259,7 +260,7 @@ fn added_repository_is_a_store() {
     let misspelled = format!("{mine}[stores.mime]");
     let message = invalid_config(load(&misspelled, NO_ENV, ConfigLayer::default()));
     let known = "f-droid, first, galaxy-store, google-play, guardianproject, izzyondroid, microg, \
-                 mine, second, third";
+                 mine, second, taptap, third";
     assert!(message.ends_with(known), "{message}");
     let taken = mine.replace("mine", "second");
     let message = invalid_config(load(&taken, NO_ENV, ConfigLayer::default()));
@@ -887,5 +888,65 @@ fn malformed_options_of_the_galaxy_store_are_rejected() {
         let text = format!("[stores.f-droid]\n{option}");
         let message = invalid_config(load(&text, NO_ENV, ConfigLayer::default()));
         assert!(message.contains("line 2: unknown field"), "{message}");
+    }
+}
+
+#[test]
+fn region_of_taptap_has_a_default_and_can_be_overridden() {
+    let region = |file: &str, cli: &str| {
+        let cli = ConfigLayer::from_toml(cli).unwrap();
+        load(file, NO_ENV, cli).unwrap().taptap.region
+    };
+    let (cn, global) = (
+        "[stores.taptap]\nregion = 'cn'",
+        "[stores.taptap]\nregion = 'global'",
+    );
+
+    assert_eq!(region("", ""), TapTapRegion::Global);
+    assert_eq!(region(cn, ""), TapTapRegion::Cn);
+    assert_eq!(region(cn, "[stores.taptap]"), TapTapRegion::Cn);
+    assert_eq!(region(cn, global), TapTapRegion::Global);
+    assert_eq!(region(global, cn), TapTapRegion::Cn);
+}
+
+#[test]
+fn taptap_also_has_the_options_of_every_store() {
+    let file = "
+        [stores.taptap]
+        proxy = 'http://p.example'
+        max_concurrent_requests = 1
+        min_request_interval_ms = 100
+    ";
+
+    let config = load(file, NO_ENV, ConfigLayer::default()).unwrap();
+
+    let store = config.store("taptap");
+    assert_eq!(store.proxy.unwrap().to_string(), "http://p.example");
+    assert_eq!(store.max_concurrent_requests.get(), 1);
+    assert_eq!(
+        store.min_request_interval_ms.map(NonZeroU32::get),
+        Some(100)
+    );
+}
+
+#[test]
+fn malformed_options_of_taptap_are_rejected() {
+    for (text, expected) in [
+        (
+            "[stores.taptap]\nregion = 'hunter2'",
+            "line 2: expected `global` or `cn`",
+        ),
+        (
+            "[stores.taptap]\nregions = 'cn'",
+            "line 2: unknown field `regions`",
+        ),
+        (
+            "[stores.f-droid]\nregion = 'cn'",
+            "line 2: unknown field `region`",
+        ),
+    ] {
+        let message = invalid_config(load(text, NO_ENV, ConfigLayer::default()));
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
     }
 }

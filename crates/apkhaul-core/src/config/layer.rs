@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::galaxy_store::{GALAXY_STORE, GalaxyStoreTable};
 use super::google_play::{GOOGLE_PLAY, GooglePlayTable};
-use super::{GalaxyStoreLayer, GooglePlayLayer, ProxyUrl};
+use super::taptap::{TAPTAP, TapTapTable};
+use super::{GalaxyStoreLayer, GooglePlayLayer, ProxyUrl, TapTapLayer};
 use crate::error::without_value;
 use crate::model::DownloadUrl;
 use crate::{Error, Result};
@@ -31,6 +32,8 @@ pub struct ConfigLayer {
     pub google_play: GooglePlayLayer,
     /// The options in `[stores.galaxy-store]` that other stores don't have.
     pub galaxy_store: GalaxyStoreLayer,
+    /// The options in `[stores.taptap]` that other stores don't have.
+    pub taptap: TapTapLayer,
 }
 
 /// The configuration file.
@@ -50,6 +53,7 @@ impl From<File> for ConfigLayer {
             repositories: file.repositories,
             google_play: file.stores.google_play,
             galaxy_store: file.stores.galaxy_store,
+            taptap: file.stores.taptap,
         }
     }
 }
@@ -60,6 +64,7 @@ struct Stores {
     common: BTreeMap<String, StoreLayer>,
     google_play: GooglePlayLayer,
     galaxy_store: GalaxyStoreLayer,
+    taptap: TapTapLayer,
 }
 
 impl<'de> Deserialize<'de> for Stores {
@@ -85,6 +90,11 @@ impl<'de> Deserialize<'de> for Stores {
                         GALAXY_STORE => {
                             let (common, own) = tables.next_value::<GalaxyStoreTable>()?.into();
                             stores.galaxy_store = own;
+                            common
+                        }
+                        TAPTAP => {
+                            let (common, own) = tables.next_value::<TapTapTable>()?.into();
+                            stores.taptap = own;
                             common
                         }
                         _ => tables.next_value()?,
@@ -179,6 +189,7 @@ impl ConfigLayer {
         };
         self.google_play = self.google_play.overridden_by(upper.google_play);
         self.galaxy_store = self.galaxy_store.overridden_by(upper.galaxy_store);
+        self.taptap = self.taptap.overridden_by(upper.taptap);
         for (id, store) in upper.stores {
             let lower = self.stores.entry(id).or_default();
             *lower = StoreLayer {
