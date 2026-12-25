@@ -10,7 +10,7 @@ use crate::http::{ContentRange, Failure, HttpClient, Retries, request_failed};
 use crate::model::DownloadUrl;
 use crate::{Error, Result};
 
-/// Most APKs in an XAPK that are looked into. Each one takes two or three requests.
+/// Most APKs of a package that are looked into. Each one takes two or three requests.
 const MAX_NESTED: usize = 16;
 
 /// Finds out which ABIs an APK or XAPK supports without downloading it.
@@ -61,6 +61,35 @@ pub async fn remote_abis(client: &HttpClient, url: &DownloadUrl) -> Result<Optio
     for entry in with_code {
         let nested = file.nested(entry, &end).await;
         let Some(found) = nested.map_err(|error| in_entry(&entry.name, error))? else {
+            return Ok(None);
+        };
+        abis.extend(found);
+    }
+    Ok(Some(abis))
+}
+
+/// Finds out which ABIs a package supports whose APKs are single files on a server, given by the
+/// name of the split and the URL. The name of the base APK is empty.
+///
+/// This works like [`remote_abis`] for an XAPK: the splits for single ABIs hold all native code, so
+/// the APKs are looked into only if there are no such splits.
+pub(crate) async fn remote_abis_of_splits(
+    client: &HttpClient,
+    apks: &[(&str, &DownloadUrl)],
+) -> Result<Option<Abis>> {
+    let mut abis = Abis::of_splits(apks.iter().map(|(name, _)| *name));
+    if !abis.is_empty() {
+        return Ok(Some(abis));
+    }
+    let with_code: Vec<_> = apks
+        .iter()
+        .filter(|(name, _)| !is_resource_split(name))
+        .collect();
+    if with_code.is_empty() || with_code.len() > MAX_NESTED {
+        return Ok(None);
+    }
+    for (_, url) in with_code {
+        let Some(found) = remote_abis(client, url).await? else {
             return Ok(None);
         };
         abis.extend(found);

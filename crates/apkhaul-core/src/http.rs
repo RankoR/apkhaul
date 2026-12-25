@@ -14,10 +14,13 @@ use reqwest::header::{
     ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, HeaderMap, HeaderValue, RETRY_AFTER,
 };
 use reqwest::{Method, Request, RequestBuilder, StatusCode, redirect};
+use rustls::ClientConfig;
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
+use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
-use crate::config::Config;
+use crate::config::{Config, StoreConfig};
 use crate::error::describe;
 use crate::{Error, Result};
 
@@ -43,7 +46,7 @@ pub struct HttpClient {
 /// A response that was read completely.
 #[derive(Clone, Debug)]
 pub struct Response {
-    /// Status: a success or `304 Not Modified`.
+    /// Status: a success, `304 Not Modified`, or a refusal that the adapter wants to read.
     pub status: StatusCode,
     /// Headers.
     pub headers: HeaderMap,
@@ -85,26 +88,13 @@ impl HttpClient {
         retry: RetryPolicy,
     ) -> Result<Self> {
         let store = config.store(store_id);
-        let user_agent = HeaderValue::from_str(&config.network.user_agent)
-            .map_err(|_| Error::InvalidConfig("the user agent isn't a valid header".into()))?;
-        let mut builder = builder
-            .user_agent(user_agent)
-            .connect_timeout(Duration::from_secs(
-                config.network.connect_timeout_secs.get(),
-            ))
-            .read_timeout(Duration::from_secs(config.network.read_timeout_secs.get()))
-            .redirect(redirect::Policy::custom(|attempt| {
+        let builder =
+            set_up(builder, config, &store)?.redirect(redirect::Policy::custom(|attempt| {
                 match check_redirect(attempt.previous(), attempt.url()) {
                     Ok(()) => attempt.follow(),
                     Err(reason) => attempt.error(reason),
                 }
-            }))
-            // A download URL is often signed, and the next host must not learn it.
-            .referer(false);
-        if let Some(proxy) = &store.proxy {
-            let proxy = reqwest::Proxy::all(proxy.expose().clone()).map_err(unusable)?;
-            builder = builder.proxy(proxy);
-        }
+            }));
         Ok(Self {
             client: builder.build().map_err(unusable)?,
             retry,
@@ -112,6 +102,24 @@ impl HttpClient {
             pace: store
                 .min_request_interval_ms
                 .map(|interval| Arc::new(Pace::new(Duration::from_millis(interval.get().into())))),
+        })
+    }
+
+    /// Sets up a second client for requests with credentials, which shares the limits of this one.
+    ///
+    /// A redirect is an error for it. When reqwest follows one to another host, it repeats the body
+    /// after a `307` or `308` and removes only the headers that it knows to be secret.
+    pub(crate) fn without_redirects(
+        &self,
+        builder: reqwest::ClientBuilder,
+        config: &Config,
+        store_id: &str,
+    ) -> Result<Self> {
+        let builder = set_up(builder, config, &config.store(store_id))?;
+        let builder = builder.redirect(redirect::Policy::none());
+        Ok(Self {
+            client: builder.build().map_err(unusable)?,
+            ..self.clone()
         })
     }
 
@@ -123,8 +131,8 @@ impl HttpClient {
     /// Sends a request and reads the response, at most `max_len` bytes of it. The server may
     /// compress it with gzip, and the limit is for the unpacked data.
     ///
-    /// Network errors, `408`, `429`, and `5xx` are retried, whatever the method: a request to a
-    /// store only asks for something.
+    /// Network errors, `408`, `429`, and `5xx` are retried, whatever the method. A request that must
+    /// not reach the store twice needs a client without retries.
     ///
     /// # Errors
     ///
@@ -136,20 +144,36 @@ impl HttpClient {
     ///
     /// What `403` and `404` mean depends on the store, so the adapter has to translate them.
     pub async fn fetch(&self, request: RequestBuilder, max_len: usize) -> Result<Response> {
+        self.fetch_with_refusals(request, max_len, &[]).await
+    }
+
+    /// Like [`fetch`](Self::fetch), but a response with one of the statuses in `refusals` isn't an
+    /// error. This is for a store that says in the body why it refuses.
+    pub(crate) async fn fetch_with_refusals(
+        &self,
+        request: RequestBuilder,
+        max_len: usize,
+        refusals: &[StatusCode],
+    ) -> Result<Response> {
         let mut request = request.build().map_err(request_failed)?;
         let encoding = request.headers_mut().entry(ACCEPT_ENCODING);
         encoding.or_insert(HeaderValue::from_static("gzip"));
         let mut retries = Retries::new(self.retry);
         loop {
-            match self.try_fetch(&request, max_len).await {
+            match self.try_fetch(&request, max_len, refusals).await {
                 Ok(response) => return Ok(response),
                 Err(failure) => retries.wait_after(failure).await?,
             }
         }
     }
 
-    async fn try_fetch(&self, request: &Request, max_len: usize) -> Result<Response, Failure> {
-        let mut response = self.send(copy(request)?).await?;
+    async fn try_fetch(
+        &self,
+        request: &Request,
+        max_len: usize,
+        refusals: &[StatusCode],
+    ) -> Result<Response, Failure> {
+        let mut response = self.send_with_refusals(copy(request)?, refusals).await?;
         let status = response.status();
         let too_long = || Error::Http {
             status: Some(status.as_u16()),
@@ -208,6 +232,14 @@ impl HttpClient {
 
     /// Sends a request once and checks the status.
     pub(crate) async fn send(&self, request: Request) -> Result<OpenResponse, Failure> {
+        self.send_with_refusals(request, &[]).await
+    }
+
+    async fn send_with_refusals(
+        &self,
+        request: Request,
+        refusals: &[StatusCode],
+    ) -> Result<OpenResponse, Failure> {
         let permit = Arc::clone(&self.permits)
             .acquire_owned()
             .await
@@ -224,11 +256,11 @@ impl HttpClient {
             Failure::new(request_failed(error), transient)
         })?;
         match status_error(&response) {
-            None => Ok(OpenResponse {
+            Some(failure) if !refusals.contains(&response.status()) => Err(failure),
+            _ => Ok(OpenResponse {
                 inner: response,
                 _permit: permit,
             }),
-            Some(failure) => Err(failure),
         }
     }
 }
@@ -285,6 +317,44 @@ impl OpenResponse {
             Failure::new(error, true)
         })
     }
+}
+
+/// Makes a client connect without ALPN, and therefore with HTTP/1.1, for a server that turns away
+/// clients that offer it.
+pub(crate) fn without_alpn(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
+    // Apart from ALPN, which reqwest can't switch off, this is what it sets up itself.
+    let provider = CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(aws_lc_rs::default_provider()));
+    let tls = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .and_then(BuilderVerifierExt::with_platform_verifier)
+        .map_err(|error| Error::InvalidConfig(format!("can't set up TLS: {error}")))?
+        .with_no_client_auth();
+    Ok(builder.tls_backend_preconfigured(tls))
+}
+
+/// Applies the options that don't depend on what the client is for.
+fn set_up(
+    builder: reqwest::ClientBuilder,
+    config: &Config,
+    store: &StoreConfig,
+) -> Result<reqwest::ClientBuilder> {
+    let user_agent = HeaderValue::from_str(&config.network.user_agent)
+        .map_err(|_| Error::InvalidConfig("the user agent isn't a valid header".into()))?;
+    let builder = builder
+        .user_agent(user_agent)
+        .connect_timeout(Duration::from_secs(
+            config.network.connect_timeout_secs.get(),
+        ))
+        .read_timeout(Duration::from_secs(config.network.read_timeout_secs.get()))
+        // A download URL is often signed, and the next host must not learn it.
+        .referer(false);
+    let Some(proxy) = &store.proxy else {
+        return Ok(builder);
+    };
+    let proxy = reqwest::Proxy::all(proxy.expose().clone()).map_err(unusable)?;
+    Ok(builder.proxy(proxy))
 }
 
 fn status_error(response: &reqwest::Response) -> Option<Failure> {

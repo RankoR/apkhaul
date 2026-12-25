@@ -20,6 +20,7 @@ pub use abis::Abis;
 pub(crate) use jar::read_signed_jar;
 pub use package::{PackageInfo, inspect};
 pub use remote::remote_abis;
+pub(crate) use remote::remote_abis_of_splits;
 
 use crate::Error;
 

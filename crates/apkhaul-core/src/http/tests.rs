@@ -5,8 +5,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use reqwest::Method;
 use reqwest::header::HeaderValue;
+use reqwest::{Method, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use url::Url;
@@ -521,6 +521,97 @@ async fn endless_redirect_is_not_retried() {
         "{result:?}"
     );
     assert_eq!(server.requests().len(), MAX_REDIRECTS + 1);
+}
+
+#[tokio::test]
+async fn client_for_credentials_follows_no_redirect() {
+    let other = Server::start(|_, _| Reply::new(200, "")).await;
+    for status in [301, 302, 303, 307, 308] {
+        let target = other.url("/");
+        let server =
+            Server::start(move |_, _| Reply::new(status, "").with("location", &target)).await;
+        let config = config("");
+        let builder = reqwest::Client::builder().no_proxy();
+        let client = client(&config);
+        let client = client.without_redirects(builder, &config, "test").unwrap();
+
+        let request = client.request(Method::POST, server.url("/")).body("secret");
+        let result = client.fetch(request, 1024).await;
+
+        assert!(
+            matches!(&result, Err(Error::Http { status: Some(actual), .. }) if *actual == status),
+            "{result:?}"
+        );
+        assert_eq!(server.requests().len(), 1);
+    }
+    assert!(other.requests().is_empty());
+}
+
+#[tokio::test]
+async fn client_for_credentials_has_the_same_options_and_shares_the_limits() {
+    let proxy = Server::start(|_, _| Reply::new(200, "")).await;
+    let port = proxy.url("").port().unwrap();
+    let config = config(&format!(
+        "network.user_agent = 'agent/1'
+        [stores.test]
+        proxy = 'http://127.0.0.1:{port}'
+        max_concurrent_requests = 1
+        min_request_interval_ms = 100"
+    ));
+    let client = client(&config);
+    let builder = reqwest::Client::builder().no_proxy();
+    let second = client.without_redirects(builder, &config, "test").unwrap();
+    let url: Url = "http://store.invalid/".parse().unwrap();
+    let start = Instant::now();
+
+    for client in [&client, &second, &client] {
+        get(client, url.clone()).await.unwrap();
+    }
+
+    assert!(start.elapsed() >= Duration::from_millis(200));
+    assert_eq!(proxy.requests().len(), 3);
+    assert_eq!(proxy.requests()[1].header("user-agent"), Some("agent/1"));
+
+    // A response that is still open counts for both.
+    let request = client.request(Method::GET, url.clone()).build().unwrap();
+    let Ok(open) = client.send(request).await else {
+        panic!("the request failed");
+    };
+    let waiting = tokio::time::timeout(Duration::from_millis(300), get(&second, url.clone()));
+    assert!(waiting.await.is_err());
+    drop(open);
+    get(&second, url).await.unwrap();
+}
+
+#[tokio::test]
+async fn refusal_is_readable_if_the_caller_asks_for_it() {
+    let server = Server::start(|number, _| match number {
+        0 => Reply::new(503, ""),
+        _ => Reply::new(403, "because"),
+    })
+    .await;
+    let client = client(&config(""));
+    let ask = |refusals: &'static [StatusCode]| {
+        let request = client.request(Method::GET, server.url("/"));
+        client.fetch_with_refusals(request, 1024, refusals)
+    };
+
+    let response = ask(&[StatusCode::NOT_FOUND, StatusCode::FORBIDDEN])
+        .await
+        .unwrap();
+    assert_eq!(response.status, 403);
+    assert_eq!(response.body, b"because");
+    let result = ask(&[StatusCode::NOT_FOUND]).await;
+    assert!(
+        matches!(
+            result,
+            Err(Error::Http {
+                status: Some(403),
+                ..
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]

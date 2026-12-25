@@ -63,6 +63,7 @@ use serde::Serialize;
 use crate::stores::fdroid::Repository;
 use crate::{Error, Result};
 
+pub(crate) use google_play::GOOGLE_PLAY;
 pub use google_play::{GooglePlayConfig, GooglePlayLayer};
 pub use layer::{ConfigLayer, NetworkLayer, RepositoryLayer, StoreLayer};
 pub use proxy::{InvalidProxyUrl, ProxyUrl};
