@@ -31,6 +31,20 @@ fn messages_name_what_was_asked_for() {
             },
             "org.example.app has no build for arm64-v8a, x86_64",
         ),
+        (
+            Error::RegionNotAvailable {
+                package: package(),
+                region: Some("DE".into()),
+            },
+            "org.example.app isn't available in DE",
+        ),
+        (
+            Error::RegionNotAvailable {
+                package: package(),
+                region: None,
+            },
+            "org.example.app isn't available in the country of the account or the connection",
+        ),
         (Error::RateLimited { retry_after: None }, "rate limited"),
         (
             Error::RateLimited {
@@ -76,6 +90,13 @@ fn kinds_are_stable() {
                 requested: Vec::new(),
             },
             "arch_not_available",
+        ),
+        (
+            Error::RegionNotAvailable {
+                package: package(),
+                region: None,
+            },
+            "region_not_available",
         ),
         (Error::AuthRequired(String::new()), "auth_required"),
         (Error::RateLimited { retry_after: None }, "rate_limited"),
