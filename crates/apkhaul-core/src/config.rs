@@ -23,6 +23,12 @@
 //! | `stores.google-play.split_apk` | | `true` |
 //! | `stores.google-play.include_dex_metadata` | | `false` |
 //! | `stores.google-play.include_additional_files` | | `true` |
+//! | `stores.galaxy-store.device` | | chosen by the API level |
+//! | `stores.galaxy-store.sdk` | | 37 |
+//! | `stores.galaxy-store.mcc` | | `262` |
+//! | `stores.galaxy-store.mnc` | | `01` |
+//! | `stores.galaxy-store.csc` | | `DBT` |
+//! | `stores.galaxy-store.arch` | | `arm64-v8a` |
 //! | `repositories.<id>.url` | | |
 //! | `repositories.<id>.fingerprint` | | |
 //! | `repositories.<id>.mirrors` | | none |
@@ -44,6 +50,7 @@
 //! account: a token without an email takes the one from a lower layer that has no token, and an
 //! email without a token discards the tokens that a lower layer has for another email.
 
+mod galaxy_store;
 mod google_play;
 mod layer;
 mod proxy;
@@ -63,6 +70,7 @@ use serde::Serialize;
 use crate::stores::fdroid::Repository;
 use crate::{Error, Result};
 
+pub use galaxy_store::{GalaxyStoreConfig, GalaxyStoreLayer};
 pub(crate) use google_play::GOOGLE_PLAY;
 pub use google_play::{GooglePlayConfig, GooglePlayLayer};
 pub use layer::{ConfigLayer, NetworkLayer, RepositoryLayer, StoreLayer};
@@ -87,6 +95,8 @@ pub struct Config {
     pub repositories: BTreeMap<String, RepositoryLayer>,
     /// Options that only Google Play has, from its `[stores.google-play]` table.
     pub google_play: GooglePlayConfig,
+    /// Options that only the Galaxy Store has, from its `[stores.galaxy-store]` table.
+    pub galaxy_store: GalaxyStoreConfig,
 }
 
 /// Effective options shared by all requests.
@@ -187,6 +197,7 @@ impl From<ConfigLayer> for Config {
             stores,
             repositories,
             google_play,
+            galaxy_store,
         } = layer;
         Self {
             network: NetworkConfig {
@@ -207,6 +218,7 @@ impl From<ConfigLayer> for Config {
                 .collect(),
             repositories,
             google_play: google_play.into(),
+            galaxy_store: galaxy_store.into(),
         }
     }
 }

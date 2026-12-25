@@ -4,9 +4,17 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use super::{Config, ConfigLayer, InvalidProxyUrl, NetworkLayer, ProxyUrl};
 use crate::Error;
+use crate::model::Abi;
 
 const NO_ENV: [(OsString, OsString); 0] = [];
-const STORES: &[&str] = &["first", "second", "third", "f-droid", "google-play"];
+const STORES: &[&str] = &[
+    "first",
+    "second",
+    "third",
+    "f-droid",
+    "galaxy-store",
+    "google-play",
+];
 
 fn env(vars: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     vars.iter()
@@ -250,8 +258,8 @@ fn added_repository_is_a_store() {
     invalid_config(load(options, NO_ENV, ConfigLayer::default()));
     let misspelled = format!("{mine}[stores.mime]");
     let message = invalid_config(load(&misspelled, NO_ENV, ConfigLayer::default()));
-    let known =
-        "f-droid, first, google-play, guardianproject, izzyondroid, microg, mine, second, third";
+    let known = "f-droid, first, galaxy-store, google-play, guardianproject, izzyondroid, microg, \
+                 mine, second, third";
     assert!(message.ends_with(known), "{message}");
     let taken = mine.replace("mine", "second");
     let message = invalid_config(load(&taken, NO_ENV, ConfigLayer::default()));
@@ -794,4 +802,90 @@ fn tokens_are_visible_only_through_expose() {
         assert!(!output.contains("hunter2"), "{output}");
     }
     assert_eq!(token.expose(), AAS);
+}
+
+#[test]
+fn options_of_the_galaxy_store_have_defaults_and_can_be_overridden() {
+    let defaults = Config::default().galaxy_store;
+    assert_eq!(defaults, super::GalaxyStoreLayer::default().into());
+    let expected = super::GalaxyStoreConfig {
+        device: None,
+        sdk: 37,
+        mcc: "262".into(),
+        mnc: "01".into(),
+        csc: "DBT".into(),
+        arch: Abi::Arm64V8a,
+    };
+    assert_eq!(defaults, expected);
+
+    let file = "
+        [stores.galaxy-store]
+        proxy = 'http://p.example'
+        max_concurrent_requests = 1
+        min_request_interval_ms = 100
+        device = 'SM-LOWER'
+        sdk = 30
+        mcc = '450'
+        mnc = '05'
+        csc = 'SKC'
+        arch = 'armeabi-v7a'
+    ";
+    let config = load(file, NO_ENV, ConfigLayer::default()).unwrap();
+    let store = config.store("galaxy-store");
+    assert_eq!(store.proxy.unwrap().to_string(), "http://p.example");
+    assert_eq!(store.max_concurrent_requests.get(), 1);
+    assert_eq!(
+        store.min_request_interval_ms.map(NonZeroU32::get),
+        Some(100)
+    );
+    let lower = super::GalaxyStoreConfig {
+        device: some("SM-LOWER"),
+        sdk: 30,
+        mcc: "450".into(),
+        mnc: "05".into(),
+        csc: "SKC".into(),
+        arch: Abi::ArmeabiV7a,
+    };
+    assert_eq!(config.galaxy_store, lower);
+
+    let cli = "
+        [stores.galaxy-store]
+        device = 'SM-UPPER'
+        sdk = 31
+        mcc = '310'
+        mnc = '410'
+        csc = 'ATT'
+        arch = 'arm64-v8a'
+    ";
+    let config = load(file, NO_ENV, ConfigLayer::from_toml(cli).unwrap()).unwrap();
+    let upper = super::GalaxyStoreConfig {
+        device: some("SM-UPPER"),
+        sdk: 31,
+        mcc: "310".into(),
+        mnc: "410".into(),
+        csc: "ATT".into(),
+        arch: Abi::Arm64V8a,
+    };
+    assert_eq!(config.galaxy_store, upper);
+}
+
+#[test]
+fn malformed_options_of_the_galaxy_store_are_rejected() {
+    for (option, reason) in [
+        ("sdk = -1", "expected u32"),
+        ("sdk = '35'", "expected u32"),
+        ("mcc = 262", "expected a string"),
+        ("arch = 'arm'", "unknown ABI \"arm\""),
+        ("abi = 'x86'", "unknown field `abi`"),
+    ] {
+        let text = format!("[stores.galaxy-store]\n{option}");
+        let message = invalid_config(load(&text, NO_ENV, ConfigLayer::default()));
+        assert!(message.contains("line 2: "), "{message}");
+        assert!(message.contains(reason), "{message}");
+    }
+    for option in ["sdk = 35", "mcc = '262'", "arch = 'x86'"] {
+        let text = format!("[stores.f-droid]\n{option}");
+        let message = invalid_config(load(&text, NO_ENV, ConfigLayer::default()));
+        assert!(message.contains("line 2: unknown field"), "{message}");
+    }
 }
