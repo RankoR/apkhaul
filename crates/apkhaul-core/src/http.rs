@@ -1,0 +1,333 @@
+//! The HTTP client that all store adapters share.
+
+mod pace;
+mod retry;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::header::{CONTENT_ENCODING, CONTENT_RANGE, HeaderMap, HeaderValue, RETRY_AFTER};
+use reqwest::{Method, Request, RequestBuilder, StatusCode, redirect};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use url::Url;
+
+use crate::config::Config;
+use crate::error::describe;
+use crate::{Error, Result};
+
+use pace::Pace;
+pub use retry::RetryPolicy;
+pub(crate) use retry::{Failure, Retries};
+
+const MAX_REDIRECTS: usize = 10;
+
+/// Client for the requests of one store.
+///
+/// It applies the proxy, the timeouts, the concurrency limit, and the request pacing of the store
+/// and repeats what fails for a passing reason. Clones share the limits.
+#[derive(Clone, Debug)]
+pub struct HttpClient {
+    client: reqwest::Client,
+    retry: RetryPolicy,
+    permits: Arc<Semaphore>,
+    pace: Option<Arc<Pace>>,
+}
+
+/// A response that was read completely.
+#[derive(Clone, Debug)]
+pub struct Response {
+    /// Status: a success or `304 Not Modified`.
+    pub status: StatusCode,
+    /// Headers.
+    pub headers: HeaderMap,
+    /// Body.
+    pub body: Vec<u8>,
+}
+
+/// A response with a body that is still to be read. It counts against the concurrency limit.
+pub(crate) struct OpenResponse {
+    inner: reqwest::Response,
+    _permit: OwnedSemaphorePermit,
+}
+
+/// Which part of a file a `206` response has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ContentRange {
+    /// Offset of the first byte.
+    pub(crate) start: u64,
+    /// Size of the whole file.
+    pub(crate) total: u64,
+}
+
+impl HttpClient {
+    /// Sets up a client with the options of a store.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] if the options can't be applied.
+    pub fn for_store(config: &Config, store_id: &str, retry: RetryPolicy) -> Result<Self> {
+        Self::build(reqwest::Client::builder(), config, store_id, retry)
+    }
+
+    pub(crate) fn build(
+        builder: reqwest::ClientBuilder,
+        config: &Config,
+        store_id: &str,
+        retry: RetryPolicy,
+    ) -> Result<Self> {
+        let store = config.store(store_id);
+        let user_agent = HeaderValue::from_str(&config.network.user_agent)
+            .map_err(|_| Error::InvalidConfig("the user agent isn't a valid header".into()))?;
+        let mut builder = builder
+            .user_agent(user_agent)
+            .connect_timeout(Duration::from_secs(
+                config.network.connect_timeout_secs.get(),
+            ))
+            .read_timeout(Duration::from_secs(config.network.read_timeout_secs.get()))
+            .redirect(redirect::Policy::custom(|attempt| {
+                match check_redirect(attempt.previous(), attempt.url()) {
+                    Ok(()) => attempt.follow(),
+                    Err(reason) => attempt.error(reason),
+                }
+            }))
+            // A download URL is often signed, and the next host must not learn it.
+            .referer(false);
+        if let Some(proxy) = &store.proxy {
+            let proxy = reqwest::Proxy::all(proxy.expose().clone()).map_err(unusable)?;
+            builder = builder.proxy(proxy);
+        }
+        Ok(Self {
+            client: builder.build().map_err(unusable)?,
+            retry,
+            permits: Arc::new(Semaphore::new(store.max_concurrent_requests.get().into())),
+            pace: store
+                .min_request_interval_ms
+                .map(|interval| Arc::new(Pace::new(Duration::from_millis(interval.get().into())))),
+        })
+    }
+
+    /// Starts to build a request for [`fetch`](Self::fetch).
+    pub fn request(&self, method: Method, url: Url) -> RequestBuilder {
+        self.client.request(method, url)
+    }
+
+    /// Sends a request and reads the response, at most `max_len` bytes of it.
+    ///
+    /// Network errors, `408`, `429`, and `5xx` are retried, whatever the method: a request to a
+    /// store only asks for something.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::RateLimited`] for `429`
+    /// - [`Error::AuthRequired`] for `401`, and if the proxy rejects the credentials
+    /// - [`Error::BlockedByAntiBot`] for a challenge page of Cloudflare
+    /// - [`Error::Http`] for any other status except a success and `304 Not Modified`, for a
+    ///   failed request, and for a response that is too long
+    ///
+    /// What `403` and `404` mean depends on the store, so the adapter has to translate them.
+    pub async fn fetch(&self, request: RequestBuilder, max_len: usize) -> Result<Response> {
+        let request = request.build().map_err(request_failed)?;
+        let mut retries = Retries::new(self.retry);
+        loop {
+            match self.try_fetch(&request, max_len).await {
+                Ok(response) => return Ok(response),
+                Err(failure) => retries.wait_after(failure).await?,
+            }
+        }
+    }
+
+    async fn try_fetch(&self, request: &Request, max_len: usize) -> Result<Response, Failure> {
+        let mut response = self.send(copy(request)?).await?;
+        let status = response.status();
+        let too_long = || Error::Http {
+            status: Some(status.as_u16()),
+            message: format!("the response is longer than {max_len} bytes"),
+            source: None,
+        };
+        let len = response.content_length().map(usize::try_from);
+        if len.is_some_and(|len| len.is_err() || len.is_ok_and(|len| len > max_len)) {
+            return Err(too_long().into());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if chunk.as_ref().len() > max_len - body.len() {
+                return Err(too_long().into());
+            }
+            body.extend_from_slice(chunk.as_ref());
+        }
+        Ok(Response {
+            status,
+            headers: response.headers().clone(),
+            body,
+        })
+    }
+
+    pub(crate) const fn retry_policy(&self) -> RetryPolicy {
+        self.retry
+    }
+
+    /// Sends a request once and checks the status.
+    pub(crate) async fn send(&self, request: Request) -> Result<OpenResponse, Failure> {
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::Unsupported("a request on a closed client".into()))?;
+        if let Some(pace) = &self.pace {
+            pace.wait().await;
+        }
+        let response = self.client.execute(request).await.map_err(|error| {
+            if is_rejected_by_proxy(&error) {
+                return proxy_auth_required().into();
+            }
+            // Neither a malformed request nor a rejected redirect gets better with time.
+            let transient = !error.is_builder() && !error.is_redirect();
+            Failure::new(request_failed(error), transient)
+        })?;
+        match status_error(&response) {
+            None => Ok(OpenResponse {
+                inner: response,
+                _permit: permit,
+            }),
+            Some(failure) => Err(failure),
+        }
+    }
+}
+
+impl OpenResponse {
+    pub(crate) fn status(&self) -> StatusCode {
+        self.inner.status()
+    }
+
+    pub(crate) fn headers(&self) -> &HeaderMap {
+        self.inner.headers()
+    }
+
+    pub(crate) fn content_length(&self) -> Option<u64> {
+        self.inner.content_length()
+    }
+
+    /// The `Content-Range`, if it is a valid one that names the size of the file.
+    pub(crate) fn content_range(&self) -> Option<ContentRange> {
+        let range = self.headers().get(CONTENT_RANGE)?.to_str().ok()?;
+        let (range, total) = range.strip_prefix("bytes ")?.split_once('/')?;
+        let (start, last) = range.split_once('-')?;
+        let (start, last, total) = (start.parse().ok()?, last.parse().ok()?, total.parse().ok()?);
+        (start <= last && last < total).then_some(ContentRange { start, total })
+    }
+
+    /// Fails if the body isn't the file as it is, although that was requested.
+    pub(crate) fn check_not_compressed(&self) -> Result<()> {
+        match self.headers().get(CONTENT_ENCODING) {
+            Some(encoding) if encoding != "identity" => {
+                Err(self.unexpected("compressed the file in transit"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Error about what the server did in this response.
+    pub(crate) fn unexpected(&self, what: &str) -> Error {
+        Error::Http {
+            status: Some(self.status().as_u16()),
+            message: format!("the server {what}"),
+            source: None,
+        }
+    }
+
+    /// Next part of the body. A body that ends before `Content-Length` is a transient failure.
+    pub(crate) async fn chunk(&mut self) -> Result<Option<impl AsRef<[u8]> + use<>>, Failure> {
+        self.inner.chunk().await.map_err(|error| {
+            let error = Error::Http {
+                status: Some(self.inner.status().as_u16()),
+                message: "the response broke off".into(),
+                source: Some(error.without_url().into()),
+            };
+            Failure::new(error, true)
+        })
+    }
+}
+
+fn status_error(response: &reqwest::Response) -> Option<Failure> {
+    let status = response.status();
+    let headers = response.headers();
+    if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        return None;
+    }
+    // https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/
+    if headers
+        .get("cf-mitigated")
+        .is_some_and(|value| value == "challenge")
+    {
+        return Some(Error::BlockedByAntiBot.into());
+    }
+    let retry_after = headers.get(RETRY_AFTER).and_then(retry::parse_retry_after);
+    let origin = response.url().origin().ascii_serialization();
+    let error = match status {
+        StatusCode::TOO_MANY_REQUESTS => Error::RateLimited { retry_after },
+        StatusCode::UNAUTHORIZED => Error::AuthRequired(format!("{origin} answered {status}")),
+        StatusCode::PROXY_AUTHENTICATION_REQUIRED => proxy_auth_required(),
+        _ => Error::Http {
+            status: Some(status.as_u16()),
+            message: format!("{origin} answered {status}"),
+            source: None,
+        },
+    };
+    let transient = status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        );
+    Some(Failure::new(error, transient).retry_after(retry_after))
+}
+
+fn check_redirect(previous: &[Url], next: &Url) -> Result<(), &'static str> {
+    if previous.len() > MAX_REDIRECTS {
+        return Err("too many redirects");
+    }
+    if next.scheme() != "https" && previous.iter().any(|url| url.scheme() == "https") {
+        return Err("redirect from https to an unencrypted connection");
+    }
+    Ok(())
+}
+
+pub(crate) fn copy(request: &Request) -> Result<Request> {
+    request.try_clone().ok_or_else(|| {
+        Error::Unsupported("a request with a body that can be sent only once".into())
+    })
+}
+
+pub(crate) fn request_failed(error: reqwest::Error) -> Error {
+    let origin = error.url().map_or_else(
+        || "the server".to_owned(),
+        |url| url.origin().ascii_serialization(),
+    );
+    Error::Http {
+        status: None,
+        message: format!("the request to {origin} failed"),
+        source: Some(error.without_url().into()),
+    }
+}
+
+/// Whether the proxy answered `407` to the request for a tunnel, or a SOCKS5 proxy didn't accept the
+/// credentials. The types of these errors are private to hyper-util, so only the messages tell.
+fn is_rejected_by_proxy(error: &reqwest::Error) -> bool {
+    const MESSAGES: [&str; 3] = [
+        "tunnel error: proxy authorization required",
+        "SOCKS error: credentials not accepted",
+        "SOCKS error: server does not support user/pass authentication",
+    ];
+    let reason = describe(error);
+    error.is_connect() && MESSAGES.iter().any(|message| reason.contains(message))
+}
+
+fn proxy_auth_required() -> Error {
+    Error::AuthRequired("the proxy needs other credentials".into())
+}
+
+fn unusable(error: reqwest::Error) -> Error {
+    let reason = describe(&error.without_url());
+    Error::InvalidConfig(format!("can't set up the HTTP client: {reason}"))
+}

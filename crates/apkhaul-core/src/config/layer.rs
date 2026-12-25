@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -37,6 +37,8 @@ pub struct NetworkLayer {
 #[expect(missing_docs, reason = "documented in StoreConfig")]
 pub struct StoreLayer {
     pub proxy: Option<ProxyUrl>,
+    pub max_concurrent_requests: Option<NonZeroU16>,
+    pub min_request_interval_ms: Option<NonZeroU32>,
 }
 
 impl ConfigLayer {
@@ -85,7 +87,15 @@ impl ConfigLayer {
         };
         for (id, store) in upper.stores {
             let lower = self.stores.entry(id).or_default();
-            lower.proxy = store.proxy.or(lower.proxy.take());
+            *lower = StoreLayer {
+                proxy: store.proxy.or(lower.proxy.take()),
+                max_concurrent_requests: store
+                    .max_concurrent_requests
+                    .or(lower.max_concurrent_requests),
+                min_request_interval_ms: store
+                    .min_request_interval_ms
+                    .or(lower.min_request_interval_ms),
+            };
         }
         self
     }

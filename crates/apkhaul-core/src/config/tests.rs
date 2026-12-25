@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::io::Write;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use super::{Config, ConfigLayer, InvalidProxyUrl, NetworkLayer, ProxyUrl};
 use crate::Error;
@@ -111,23 +111,38 @@ fn store_options_are_merged_by_store() {
         proxy = 'http://shared.example'
         [stores.first]
         proxy = 'http://first.example'
+        max_concurrent_requests = 1
+        min_request_interval_ms = 100
         [stores.second]
         proxy = 'http://second.example'
+        max_concurrent_requests = 1
+        min_request_interval_ms = 100
         [stores.third]
     ";
     let upper = "
         [stores.first]
         proxy = 'socks5://upper.example'
+        max_concurrent_requests = 2
+        min_request_interval_ms = 200
         [stores.second]
     ";
 
     let config = load(lower, NO_ENV, ConfigLayer::from_toml(upper).unwrap()).unwrap();
 
-    let proxy = |id| config.store(id).proxy.unwrap().to_string();
-    assert_eq!(proxy("first"), "socks5://upper.example");
-    assert_eq!(proxy("second"), "http://second.example");
-    assert_eq!(proxy("third"), "http://shared.example");
-    assert_eq!(proxy("f-droid"), "http://shared.example");
+    for (id, proxy, requests, interval) in [
+        ("first", "socks5://upper.example", 2, 200),
+        ("second", "http://second.example", 1, 100),
+        ("third", "http://shared.example", 4, 0),
+        ("f-droid", "http://shared.example", 4, 0),
+    ] {
+        let store = config.store(id);
+        assert_eq!(store.proxy.unwrap().to_string(), proxy);
+        assert_eq!(store.max_concurrent_requests.get(), requests);
+        assert_eq!(
+            store.min_request_interval_ms.map_or(0, NonZeroU32::get),
+            interval
+        );
+    }
 }
 
 #[test]
