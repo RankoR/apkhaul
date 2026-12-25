@@ -6,7 +6,7 @@ use super::{Config, ConfigLayer, InvalidProxyUrl, NetworkLayer, ProxyUrl};
 use crate::Error;
 
 const NO_ENV: [(OsString, OsString); 0] = [];
-const STORES: &[&str] = &["first", "second", "third", "f-droid"];
+const STORES: &[&str] = &["first", "second", "third", "f-droid", "google-play"];
 
 fn env(vars: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     vars.iter()
@@ -250,7 +250,8 @@ fn added_repository_is_a_store() {
     invalid_config(load(options, NO_ENV, ConfigLayer::default()));
     let misspelled = format!("{mine}[stores.mime]");
     let message = invalid_config(load(&misspelled, NO_ENV, ConfigLayer::default()));
-    let known = "f-droid, first, guardianproject, izzyondroid, microg, mine, second, third";
+    let known =
+        "f-droid, first, google-play, guardianproject, izzyondroid, microg, mine, second, third";
     assert!(message.ends_with(known), "{message}");
     let taken = mine.replace("mine", "second");
     let message = invalid_config(load(&taken, NO_ENV, ConfigLayer::default()));
@@ -497,4 +498,300 @@ fn error_names_the_file() {
     let message = invalid_config(result);
     let path = file.path().display().to_string();
     assert!(message.contains(&path), "{message}");
+}
+
+const AAS: &str = "aas_et/hunter2";
+const AUTH: &str = "ya29.hunter2";
+
+/// Loads three layers with options of Google Play and returns the credentials.
+fn credentials(
+    file: &str,
+    vars: &[(&str, &str)],
+    cli: &str,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let table = |options: &str| format!("[stores.google-play]\n{options}");
+    let cli = ConfigLayer::from_toml(&table(cli)).unwrap();
+    let config = load(&table(file), env(vars), cli).unwrap().google_play;
+    let token = |token: Option<super::Secret>| token.map(|token| token.expose().to_owned());
+    (
+        config.email,
+        token(config.aas_token),
+        token(config.auth_token),
+    )
+}
+
+fn some(text: &str) -> Option<String> {
+    Some(text.to_owned())
+}
+
+#[test]
+fn credentials_come_from_the_highest_layer() {
+    let file = "email = 'file@example.com'\naas_token = 'file'";
+    let vars = [
+        ("GOOGLE_EMAIL", "env@example.com"),
+        ("GOOGLE_AAS_TOKEN", "env"),
+    ];
+    let cli = "email = 'cli@example.com'\naas_token = 'cli'";
+
+    for (vars, cli, winner) in [
+        (&vars[..], cli, "cli"),
+        (&vars, "", "env"),
+        (&[], "", "file"),
+    ] {
+        let expected = (some(&format!("{winner}@example.com")), some(winner), None);
+        assert_eq!(credentials(file, vars, cli), expected);
+    }
+}
+
+#[test]
+fn both_tokens_of_a_layer_are_kept() {
+    let vars = [
+        ("GOOGLE_EMAIL", "env@example.com"),
+        ("GOOGLE_AAS_TOKEN", AAS),
+        ("GOOGLE_AUTH_TOKEN", AUTH),
+    ];
+
+    let expected = (some("env@example.com"), some(AAS), some(AUTH));
+    assert_eq!(credentials("", &vars, ""), expected);
+}
+
+#[test]
+fn token_of_a_lower_layer_does_not_compete() {
+    let file = "email = 'file@example.com'\naas_token = 'aas'";
+    let expected = (None, None, some("auth"));
+
+    assert_eq!(credentials(file, &[], "auth_token = 'auth'"), expected);
+    let vars = [("GOOGLE_AUTH_TOKEN", "auth")];
+    assert_eq!(credentials(file, &vars, ""), expected);
+}
+
+#[test]
+fn token_is_combined_only_with_an_email_that_can_belong_to_it() {
+    let vars = [("GOOGLE_AAS_TOKEN", "env")];
+    // The email in the file has no other purpose.
+    let expected = (some("a@example.com"), some("env"), None);
+    assert_eq!(credentials("email = 'a@example.com'", &vars, ""), expected);
+    // It belongs to the token in the file.
+    let file = "email = 'a@example.com'\naas_token = 'file'";
+    assert_eq!(credentials(file, &vars, ""), (None, some("env"), None));
+
+    // Another email means another account, whose token isn't known.
+    let expected = (some("b@example.com"), None, None);
+    assert_eq!(credentials(file, &[], "email = 'b@example.com'"), expected);
+    let expected = (some("A@example.com"), some("file"), None);
+    assert_eq!(credentials(file, &[], "email = 'A@example.com'"), expected);
+    let expected = (some("b@example.com"), some("file"), None);
+    let cli = "email = 'b@example.com'";
+    assert_eq!(credentials("aas_token = 'file'", &[], cli), expected);
+}
+
+#[test]
+fn credentials_of_three_layers_are_combined_by_the_same_rules() {
+    let (email, aas) = ("GOOGLE_EMAIL", "GOOGLE_AAS_TOKEN");
+    for (file, var, cli, expected) in [
+        (
+            "email = 'file@example.com'",
+            (aas, "env"),
+            "aas_token = 'cli'",
+            ("file@example.com", "cli"),
+        ),
+        (
+            "email = 'file@example.com'",
+            (aas, "env"),
+            "email = 'cli@example.com'",
+            ("cli@example.com", "env"),
+        ),
+        (
+            "aas_token = 'file'",
+            (email, "env@example.com"),
+            "aas_token = 'cli'",
+            ("env@example.com", "cli"),
+        ),
+        (
+            "aas_token = 'file'",
+            (email, "env@example.com"),
+            "email = 'cli@example.com'",
+            ("cli@example.com", "file"),
+        ),
+    ] {
+        let expected = (some(expected.0), some(expected.1), None);
+        assert_eq!(credentials(file, &[var], cli), expected);
+    }
+}
+
+#[test]
+fn empty_google_variables_count_as_unset() {
+    let file = "email = 'file@example.com'\naas_token = 'file'";
+    let vars = [
+        ("GOOGLE_EMAIL", ""),
+        ("GOOGLE_AAS_TOKEN", ""),
+        ("GOOGLE_AUTH_TOKEN", ""),
+    ];
+
+    let expected = (some("file@example.com"), some("file"), None);
+    assert_eq!(credentials(file, &vars, ""), expected);
+    assert_eq!(credentials("", &vars, ""), (None, None, None));
+    let vars = [("GOOGLE_AAS_TOKEN", ""), ("GOOGLE_AUTH_TOKEN", "auth")];
+    assert_eq!(credentials("", &vars, ""), (None, None, some("auth")));
+}
+
+#[test]
+fn google_variables_of_other_programs_are_ignored() {
+    let vars = env(&[
+        ("GOOGLE_APPLICATION_CREDENTIALS", "x"),
+        ("google_email", "x"),
+        ("GOOGLE_EMAILS", "x"),
+    ]);
+
+    let email = load("", vars, ConfigLayer::default())
+        .unwrap()
+        .google_play
+        .email;
+
+    assert_eq!(email.is_some(), cfg!(windows));
+}
+
+#[test]
+fn options_of_google_play_have_defaults_and_can_be_overridden() {
+    let defaults = Config::default().google_play;
+    assert_eq!(defaults, super::GooglePlayLayer::default().into());
+    assert_eq!((&*defaults.locale, &*defaults.timezone), ("en_US", "UTC"));
+    assert!(defaults.split_apk && defaults.include_additional_files);
+    assert!(!defaults.accept_tos && !defaults.include_dex_metadata);
+
+    let file = "
+        [stores.google-play]
+        proxy = 'http://p.example'
+        max_concurrent_requests = 1
+        min_request_interval_ms = 100
+        accept_tos = true
+        device = 'lower'
+        device_properties_file = 'lower.properties'
+        locale = 'de_DE'
+        timezone = 'Europe/Berlin'
+        split_apk = false
+        include_dex_metadata = true
+        include_additional_files = false
+    ";
+    let config = load(file, NO_ENV, ConfigLayer::default()).unwrap();
+    let store = config.store("google-play");
+    assert_eq!(store.proxy.unwrap().to_string(), "http://p.example");
+    assert_eq!(store.max_concurrent_requests.get(), 1);
+    assert_eq!(
+        store.min_request_interval_ms.map(NonZeroU32::get),
+        Some(100)
+    );
+    let lower = super::GooglePlayConfig {
+        accept_tos: true,
+        device: some("lower"),
+        device_properties_file: Some("lower.properties".into()),
+        locale: "de_DE".into(),
+        timezone: "Europe/Berlin".into(),
+        split_apk: false,
+        include_dex_metadata: true,
+        include_additional_files: false,
+        ..defaults
+    };
+    assert_eq!(config.google_play, lower);
+
+    let cli = "
+        [stores.google-play]
+        accept_tos = false
+        device = 'upper'
+        device_properties_file = 'upper.properties'
+        locale = 'fr_FR'
+        timezone = 'Europe/Paris'
+        split_apk = true
+        include_dex_metadata = false
+        include_additional_files = true
+    ";
+    let config = load(file, NO_ENV, ConfigLayer::from_toml(cli).unwrap()).unwrap();
+    let upper = super::GooglePlayConfig {
+        accept_tos: false,
+        device: some("upper"),
+        device_properties_file: Some("upper.properties".into()),
+        locale: "fr_FR".into(),
+        timezone: "Europe/Paris".into(),
+        split_apk: true,
+        include_dex_metadata: false,
+        include_additional_files: true,
+        ..lower
+    };
+    assert_eq!(config.google_play, upper);
+}
+
+#[test]
+fn device_of_another_properties_file_is_forgotten() {
+    let lower = "stores.google-play.device = 'lower'";
+    let load = |cli| {
+        let cli = ConfigLayer::from_toml(cli).unwrap();
+        load(lower, NO_ENV, cli).unwrap().google_play.device
+    };
+
+    let file = "stores.google-play.device_properties_file = 'upper.properties'";
+    assert_eq!(load(file), None);
+    assert_eq!(load("stores.google-play.locale = 'de'"), some("lower"));
+}
+
+#[test]
+fn options_of_google_play_are_unknown_to_other_stores() {
+    for key in [
+        "email",
+        "aas_token",
+        "auth_token",
+        "accept_tos",
+        "device",
+        "device_properties_file",
+        "locale",
+        "timezone",
+        "split_apk",
+        "include_dex_metadata",
+        "include_additional_files",
+    ] {
+        let text = format!("[stores.f-droid]\n{key} = 'hunter2'");
+        let message = invalid_config(load(&text, NO_ENV, ConfigLayer::default()));
+        let expected = format!("line 2: unknown field `{key}`");
+        assert!(message.contains(&expected), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+    }
+    let text = "[stores.google-play]\naas-token = 'hunter2'";
+    let message = invalid_config(load(text, NO_ENV, ConfigLayer::default()));
+    assert!(message.contains("line 2: unknown field `aas-token`"));
+}
+
+#[test]
+fn malformed_tokens_are_rejected_without_repeating_them() {
+    for token in ["hunter2 x", "hunter2\\n", "", "hunter2é"] {
+        for key in ["aas_token", "auth_token"] {
+            let text = format!("[stores.google-play]\n{key} = \"{token}\"");
+            let message = invalid_config(load(&text, NO_ENV, ConfigLayer::default()));
+            assert!(message.contains("line 2: a token must"), "{message}");
+            assert!(!message.contains("hunter2"), "{message}");
+        }
+    }
+    for name in ["GOOGLE_AAS_TOKEN", "GOOGLE_AUTH_TOKEN"] {
+        let vars = env(&[(name, "hunter2\n")]);
+        let message = invalid_config(load("", vars, ConfigLayer::default()));
+        assert!(message.contains(name), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+    }
+}
+
+#[test]
+fn tokens_are_visible_only_through_expose() {
+    let text = format!("[stores.google-play]\naas_token = '{AAS}'\nauth_token = '{AUTH}'");
+    let layer = ConfigLayer::from_toml(&text).unwrap();
+    let config = Config::from(layer.clone());
+    let token = config.google_play.aas_token.clone().unwrap();
+
+    for output in [
+        format!("{layer:?}"),
+        format!("{config:?}"),
+        serde_json::to_string(&config).unwrap(),
+        token.to_string(),
+    ] {
+        assert!(output.contains("[hidden]"), "{output}");
+        assert!(!output.contains("hunter2"), "{output}");
+    }
+    assert_eq!(token.expose(), AAS);
 }

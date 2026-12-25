@@ -12,6 +12,17 @@
 //! | `stores.<id>.proxy` | | `network.proxy` |
 //! | `stores.<id>.max_concurrent_requests` | | 4 |
 //! | `stores.<id>.min_request_interval_ms` | | no pause |
+//! | `stores.google-play.email` | `GOOGLE_EMAIL` | |
+//! | `stores.google-play.aas_token` | `GOOGLE_AAS_TOKEN` | |
+//! | `stores.google-play.auth_token` | `GOOGLE_AUTH_TOKEN` | |
+//! | `stores.google-play.accept_tos` | | `false` |
+//! | `stores.google-play.device` | | chosen by the ABIs |
+//! | `stores.google-play.device_properties_file` | | built-in devices |
+//! | `stores.google-play.locale` | | `en_US` |
+//! | `stores.google-play.timezone` | | `UTC` |
+//! | `stores.google-play.split_apk` | | `true` |
+//! | `stores.google-play.include_dex_metadata` | | `false` |
+//! | `stores.google-play.include_additional_files` | | `true` |
 //! | `repositories.<id>.url` | | |
 //! | `repositories.<id>.fingerprint` | | |
 //! | `repositories.<id>.mirrors` | | none |
@@ -27,9 +38,16 @@
 //!
 //! The proxy of a store beats the shared one of the same or a lower layer, but not that of a higher
 //! layer.
+//!
+//! The Google tokens come from the highest layer that has one, and there the AAS token beats the
+//! auth token. An email of another layer is used with them only if neither layer names another
+//! account: a token without an email takes the one from a lower layer that has no token, and an
+//! email without a token discards the tokens that a lower layer has for another email.
 
+mod google_play;
 mod layer;
 mod proxy;
+mod secret;
 
 #[cfg(test)]
 mod tests;
@@ -45,8 +63,10 @@ use serde::Serialize;
 use crate::stores::fdroid::Repository;
 use crate::{Error, Result};
 
+pub use google_play::{GooglePlayConfig, GooglePlayLayer};
 pub use layer::{ConfigLayer, NetworkLayer, RepositoryLayer, StoreLayer};
 pub use proxy::{InvalidProxyUrl, ProxyUrl};
+pub use secret::{InvalidSecret, Secret};
 
 // The compiler evaluates these `unwrap`s, so they can't panic at run time.
 const DEFAULT_CONNECT_TIMEOUT_SECS: NonZeroU64 = NonZeroU64::new(10).unwrap();
@@ -64,6 +84,8 @@ pub struct Config {
     /// F-Droid repositories that were added or changed, by the ID of the store. The complete list is
     /// [`Repository::all`](crate::stores::fdroid::Repository::all).
     pub repositories: BTreeMap<String, RepositoryLayer>,
+    /// Options that only Google Play has, from its `[stores.google-play]` table.
+    pub google_play: GooglePlayConfig,
 }
 
 /// Effective options shared by all requests.
@@ -123,7 +145,9 @@ impl Config {
             },
             (None, None) => ConfigLayer::default(),
         };
-        let config = Self::from(file.overridden_by(env.layer).overridden_by(cli));
+        // The upper two first: once the lower two are merged, nothing shows anymore which of them an
+        // email is from, and so whether it can belong to a token of the third.
+        let config = Self::from(file.overridden_by(env.layer.overridden_by(cli)));
         let repositories = Repository::all(&config)?;
         let mut known: BTreeSet<_> = store_ids.iter().copied().collect();
         known.extend(repositories.iter().map(Repository::id));
@@ -161,6 +185,7 @@ impl From<ConfigLayer> for Config {
             network,
             stores,
             repositories,
+            google_play,
         } = layer;
         Self {
             network: NetworkConfig {
@@ -180,6 +205,7 @@ impl From<ConfigLayer> for Config {
                 .map(|(id, store)| (id, store.into()))
                 .collect(),
             repositories,
+            google_play: google_play.into(),
         }
     }
 }

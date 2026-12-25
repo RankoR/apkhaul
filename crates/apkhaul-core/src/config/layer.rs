@@ -3,17 +3,21 @@ use std::ffi::OsString;
 use std::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
+use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-use super::ProxyUrl;
+use super::google_play::{GOOGLE_PLAY, GooglePlayTable};
+use super::{GooglePlayLayer, ProxyUrl};
 use crate::model::DownloadUrl;
 use crate::{Error, Result};
 
 const ENV_PREFIX: &str = "APKHAUL_";
+/// Variables without the prefix. Other tools use the same names.
+const GOOGLE_VARIABLES: [&str; 3] = ["GOOGLE_EMAIL", "GOOGLE_AAS_TOKEN", "GOOGLE_AUTH_TOKEN"];
 
 /// Options from one place. An absent option leaves the decision to the layers below.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(default, deny_unknown_fields, expecting = "a table")]
+#[serde(from = "File")]
 pub struct ConfigLayer {
     /// The `[network]` table.
     pub network: NetworkLayer,
@@ -21,6 +25,66 @@ pub struct ConfigLayer {
     pub stores: BTreeMap<String, StoreLayer>,
     /// The `[repositories.<id>]` tables.
     pub repositories: BTreeMap<String, RepositoryLayer>,
+    /// The options in `[stores.google-play]` that other stores don't have.
+    pub google_play: GooglePlayLayer,
+}
+
+/// The configuration file.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+struct File {
+    network: NetworkLayer,
+    stores: Stores,
+    repositories: BTreeMap<String, RepositoryLayer>,
+}
+
+impl From<File> for ConfigLayer {
+    fn from(file: File) -> Self {
+        Self {
+            network: file.network,
+            stores: file.stores.common,
+            repositories: file.repositories,
+            google_play: file.stores.google_play,
+        }
+    }
+}
+
+/// The `[stores.<id>]` tables. The ID decides which options a table may have.
+#[derive(Default)]
+struct Stores {
+    common: BTreeMap<String, StoreLayer>,
+    google_play: GooglePlayLayer,
+}
+
+impl<'de> Deserialize<'de> for Stores {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Tables;
+
+        impl<'de> Visitor<'de> for Tables {
+            type Value = Stores;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut tables: A) -> Result<Stores, A::Error> {
+                let mut stores = Stores::default();
+                while let Some(id) = tables.next_key::<String>()? {
+                    let common = if id == GOOGLE_PLAY {
+                        let (common, own) = tables.next_value::<GooglePlayTable>()?.into();
+                        stores.google_play = own;
+                        common
+                    } else {
+                        tables.next_value()?
+                    };
+                    stores.common.insert(id, common);
+                }
+                Ok(stores)
+            }
+        }
+
+        deserializer.deserialize_map(Tables)
+    }
 }
 
 /// Options of the `[network]` table, see [`NetworkConfig`](super::NetworkConfig).
@@ -101,6 +165,7 @@ impl ConfigLayer {
                 .or(self.network.read_timeout_secs),
             user_agent: upper.network.user_agent.or(self.network.user_agent),
         };
+        self.google_play = self.google_play.overridden_by(upper.google_play);
         for (id, store) in upper.stores {
             let lower = self.stores.entry(id).or_default();
             *lower = StoreLayer {
@@ -148,7 +213,18 @@ fn without_value(message: &str) -> &str {
         .map_or("invalid value", |at| &message[at + ", ".len()..])
 }
 
-/// What the `APKHAUL_` variables say.
+/// Whether a variable is meant for this program. Windows doesn't distinguish the case of names.
+fn is_known(name: &str) -> bool {
+    let has_prefix = name
+        .get(..ENV_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ENV_PREFIX));
+    has_prefix
+        || GOOGLE_VARIABLES
+            .iter()
+            .any(|it| *it == name || cfg!(windows) && it.eq_ignore_ascii_case(name))
+}
+
+/// What the variables say.
 #[derive(Debug, Default)]
 pub(super) struct Environment {
     pub(super) config_file: Option<PathBuf>,
@@ -160,17 +236,13 @@ impl Environment {
     pub(super) fn parse(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Result<Self> {
         let mut env = Self::default();
         for (name, value) in vars {
-            let Some(mut name) = name.into_string().ok().filter(|name| {
-                name.get(..ENV_PREFIX.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ENV_PREFIX))
-            }) else {
+            let Some(mut name) = name.into_string().ok().filter(|name| is_known(name)) else {
                 continue;
             };
             if value.is_empty() {
                 continue;
             }
-            // Windows doesn't distinguish the case of variable names. Elsewhere a name in the wrong
-            // case is an unknown one.
+            // Elsewhere a name in the wrong case is an unknown one.
             if cfg!(windows) {
                 name.make_ascii_uppercase();
             }
@@ -182,6 +254,7 @@ impl Environment {
                 .to_str()
                 .ok_or_else(|| Error::InvalidConfig(format!("{name} is not valid Unicode")))?;
             let network = &mut env.layer.network;
+            let google_play = &mut env.layer.google_play;
             match name.as_str() {
                 "APKHAUL_PROXY" => network.proxy = Some(parse(&name, value)?),
                 "APKHAUL_CONNECT_TIMEOUT_SECS" => {
@@ -191,6 +264,9 @@ impl Environment {
                     network.read_timeout_secs = Some(parse(&name, value)?);
                 }
                 "APKHAUL_USER_AGENT" => network.user_agent = Some(value.to_owned()),
+                "GOOGLE_EMAIL" => google_play.email = Some(value.to_owned()),
+                "GOOGLE_AAS_TOKEN" => google_play.aas_token = Some(parse(&name, value)?),
+                "GOOGLE_AUTH_TOKEN" => google_play.auth_token = Some(parse(&name, value)?),
                 _ => {
                     return Err(Error::InvalidConfig(format!(
                         "unknown environment variable {name}"
