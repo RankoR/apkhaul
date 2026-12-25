@@ -33,6 +33,10 @@ unused-allowed-license = "allow"
 multiple-versions = "deny"
 wildcards = "deny"
 deny = [{ crate = "openssl-sys", reason = "TLS is rustls" }]
+skip = [
+  { crate = "windows-link", reason = "comes with windows-sys" },
+  { crate = "windows-sys", reason = "only declarations; its users move to a new version one by one" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -1,0 +1,421 @@
+use std::ffi::OsString;
+use std::io::Write;
+use std::num::NonZeroU64;
+
+use super::{Config, ConfigLayer, InvalidProxyUrl, NetworkLayer, ProxyUrl};
+use crate::Error;
+
+const NO_ENV: [(OsString, OsString); 0] = [];
+const STORES: &[&str] = &["first", "second", "third", "f-droid"];
+
+fn env(vars: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+    vars.iter()
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect()
+}
+
+fn file(text: &str) -> tempfile::NamedTempFile {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    file
+}
+
+fn user_agent(name: &str) -> ConfigLayer {
+    ConfigLayer {
+        network: NetworkLayer {
+            user_agent: Some(name.into()),
+            ..NetworkLayer::default()
+        },
+        ..ConfigLayer::default()
+    }
+}
+
+fn invalid_config(result: Result<Config, Error>) -> String {
+    match result {
+        Err(Error::InvalidConfig(message)) => message,
+        other => panic!("expected InvalidConfig, got {other:?}"),
+    }
+}
+
+fn load(
+    text: &str,
+    env: impl IntoIterator<Item = (OsString, OsString)>,
+    cli: ConfigLayer,
+) -> Result<Config, Error> {
+    Config::load_from(Some(file(text).path()), None, env, cli, STORES)
+}
+
+#[test]
+fn command_line_overrides_environment_overrides_file() {
+    let text = "
+        [network]
+        user_agent = 'file'
+        connect_timeout_secs = 1
+        read_timeout_secs = 1
+    ";
+    let vars = env(&[
+        ("APKHAUL_USER_AGENT", "env"),
+        ("APKHAUL_READ_TIMEOUT_SECS", "2"),
+        ("UNRELATED", "x"),
+    ]);
+
+    let config = load(text, vars.clone(), user_agent("cli")).unwrap();
+    assert_eq!(config.network.user_agent, "cli");
+    assert_eq!(config.network.read_timeout_secs.get(), 2);
+    assert_eq!(config.network.connect_timeout_secs.get(), 1);
+
+    let config = load(text, vars, ConfigLayer::default()).unwrap();
+    assert_eq!(config.network.user_agent, "env");
+
+    let config = load(text, NO_ENV, ConfigLayer::default()).unwrap();
+    assert_eq!(config.network.user_agent, "file");
+}
+
+#[test]
+fn every_network_option_can_come_from_any_layer() {
+    let text = "
+        [network]
+        proxy = 'http://proxy.example:3128'
+        connect_timeout_secs = 5
+        read_timeout_secs = 6
+        user_agent = 'agent'
+    ";
+    let vars = env(&[
+        ("APKHAUL_PROXY", "http://proxy.example:3128"),
+        ("APKHAUL_CONNECT_TIMEOUT_SECS", "5"),
+        ("APKHAUL_READ_TIMEOUT_SECS", "6"),
+        ("APKHAUL_USER_AGENT", "agent"),
+    ]);
+    let expected = NetworkLayer {
+        proxy: Some("http://proxy.example:3128".parse().unwrap()),
+        connect_timeout_secs: NonZeroU64::new(5),
+        read_timeout_secs: NonZeroU64::new(6),
+        user_agent: Some("agent".into()),
+    };
+
+    assert_eq!(ConfigLayer::from_toml(text).unwrap().network, expected);
+    let cli = ConfigLayer {
+        network: expected,
+        ..ConfigLayer::default()
+    };
+    let from_file = load(text, NO_ENV, ConfigLayer::default()).unwrap();
+    assert_eq!(load("", vars, ConfigLayer::default()).unwrap(), from_file);
+    assert_eq!(load("", NO_ENV, cli).unwrap(), from_file);
+    assert_ne!(from_file, Config::default());
+}
+
+#[test]
+fn store_options_are_merged_by_store() {
+    let lower = "
+        [network]
+        proxy = 'http://shared.example'
+        [stores.first]
+        proxy = 'http://first.example'
+        [stores.second]
+        proxy = 'http://second.example'
+        [stores.third]
+    ";
+    let upper = "
+        [stores.first]
+        proxy = 'socks5://upper.example'
+        [stores.second]
+    ";
+
+    let config = load(lower, NO_ENV, ConfigLayer::from_toml(upper).unwrap()).unwrap();
+
+    let proxy = |id| config.store(id).proxy.unwrap().to_string();
+    assert_eq!(proxy("first"), "socks5://upper.example");
+    assert_eq!(proxy("second"), "http://second.example");
+    assert_eq!(proxy("third"), "http://shared.example");
+    assert_eq!(proxy("f-droid"), "http://shared.example");
+}
+
+#[test]
+fn shared_proxy_overrides_store_proxies_of_lower_layers_only() {
+    let lower = "stores.first.proxy = 'http://first.example'";
+    let upper = "
+        network.proxy = 'http://upper.example'
+        stores.second.proxy = 'http://second.example'
+    ";
+
+    let config = load(lower, NO_ENV, ConfigLayer::from_toml(upper).unwrap()).unwrap();
+
+    let proxy = |id| config.store(id).proxy.unwrap().to_string();
+    assert_eq!(proxy("first"), "http://upper.example");
+    assert_eq!(proxy("second"), "http://second.example");
+}
+
+#[test]
+fn proxy_url_is_checked() {
+    for url in [
+        "http://proxy.example",
+        "https://proxy.example:3128/",
+        "socks5://user:p%2Fw@[::1]:1080",
+        "socks5h://127.0.0.1",
+    ] {
+        assert!(url.parse::<ProxyUrl>().is_ok(), "{url}");
+    }
+    for url in [
+        "",
+        "proxy.example:3128",
+        "ftp://proxy.example",
+        "socks4://proxy.example",
+        "socks5://",
+        "socks5://:1080",
+        "http://user:1/2@proxy.example",
+        "http://user:1?2@proxy.example",
+        "http://user:1#2@proxy.example",
+        "socks5://user%3A1%40proxy.example:1080",
+    ] {
+        assert_eq!(url.parse::<ProxyUrl>(), Err(InvalidProxyUrl), "{url}");
+    }
+}
+
+#[test]
+fn unknown_keys_are_rejected_at_every_level() {
+    for (text, key, line) in [
+        ("[netwrok]", "netwrok", "line 1"),
+        ("[network]\nproxi = 'http://p.example'", "proxi", "line 2"),
+        ("[stores.f-droid]\n\nprxy = 'x'", "prxy", "line 3"),
+    ] {
+        let message = invalid_config(load(text, NO_ENV, ConfigLayer::default()));
+        assert!(message.contains(key), "{message}");
+        assert!(message.contains(line), "{message}");
+    }
+
+    let vars = env(&[("APKHAUL_PROXI", "http://p.example")]);
+    let message = invalid_config(load("", vars, ConfigLayer::default()));
+    assert!(message.contains("APKHAUL_PROXI"), "{message}");
+}
+
+#[test]
+fn unknown_stores_are_rejected() {
+    let result = load("[stores.f-driod]", NO_ENV, ConfigLayer::default());
+
+    let message = invalid_config(result);
+    assert!(message.contains("\"f-driod\""), "{message}");
+    assert!(message.contains("f-droid"), "{message}");
+}
+
+#[test]
+fn variable_in_the_wrong_case_is_not_ignored() {
+    let vars = env(&[("apkhaul_User_Agent", "env")]);
+
+    let result = load("", vars, ConfigLayer::default());
+
+    if cfg!(windows) {
+        assert_eq!(result.unwrap().network.user_agent, "env");
+    } else {
+        let message = invalid_config(result);
+        assert!(message.contains("apkhaul_User_Agent"), "{message}");
+    }
+}
+
+#[test]
+fn defaults_are_those_in_the_documentation() {
+    let network = Config::default().network;
+
+    assert_eq!(network.proxy, None);
+    assert_eq!(network.connect_timeout_secs.get(), 10);
+    assert_eq!(network.read_timeout_secs.get(), 30);
+    let user_agent = concat!("apkhaul/", env!("CARGO_PKG_VERSION"));
+    assert_eq!(network.user_agent, user_agent);
+}
+
+#[test]
+fn malformed_values_are_rejected_without_repeating_secrets() {
+    for text in [
+        "\nnetwork = 'http://user:hunter2@proxy.example'",
+        "\nstores = 'http://user:hunter2@proxy.example'",
+        "[stores]\nf-droid = 'http://user:hunter2@proxy.example'",
+        "[network]\nconnect_timeout_secs = 'hunter2, expected hunter2'",
+        "[network]\nproxy = http://user:hunter2@proxy.example",
+        "[network]\nproxy = ['http://user:hunter2@proxy.example']",
+        "[network]\nproxy = 'ftp://user:hunter2@proxy.example'",
+        "[network]\nproxy = 'http://user:hunter2@'",
+        "[network]\nproxy = 'http://user:hunter2@proxy.example",
+        "[network]\nproxy = { url = 'http://user:hunter2@proxy.example' }",
+        "[network]\nconnect_timeout_secs = 0 # hunter2",
+    ] {
+        let message = invalid_config(load(text, NO_ENV, ConfigLayer::default()));
+        assert!(message.contains("line 2"), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+    }
+    for (name, value) in [
+        ("APKHAUL_PROXY", "user:hunter2@proxy.example:3128"),
+        ("APKHAUL_CONNECT_TIMEOUT_SECS", "0"),
+        ("APKHAUL_READ_TIMEOUT_SECS", "soon"),
+    ] {
+        let vars = env(&[(name, value)]);
+        let message = invalid_config(load("", vars, ConfigLayer::default()));
+        assert!(message.contains(name), "{message}");
+        assert!(!message.contains("hunter2"), "{message}");
+    }
+}
+
+#[test]
+fn error_says_what_was_expected() {
+    for (text, expected) in [
+        ("[network]\nconnect_timeout_secs = 0", "a nonzero u64"),
+        ("\nnetwork = 'x'", "a table"),
+        ("[stores]\nf-droid = 'x'", "a table"),
+    ] {
+        let error = ConfigLayer::from_toml(text).unwrap_err();
+        let expected = format!("invalid configuration: line 2: expected {expected}");
+        assert_eq!(error.to_string(), expected);
+    }
+}
+
+#[test]
+fn proxy_password_is_visible_only_through_expose() {
+    let text = "network.proxy = 'http://user:hunter2@proxy.example:3128'";
+    let layer = ConfigLayer::from_toml(text).unwrap();
+    let config = Config::from(layer.clone());
+
+    for output in [
+        format!("{layer:?}"),
+        format!("{config:?}"),
+        serde_json::to_string(&config).unwrap(),
+        config.network.proxy.as_ref().unwrap().to_string(),
+    ] {
+        assert!(output.contains("http://proxy.example:3128"), "{output}");
+        assert!(!output.contains("hunter2"), "{output}");
+    }
+    let proxy = config.network.proxy.unwrap();
+    assert_eq!(proxy.expose().password(), Some("hunter2"));
+}
+
+#[test]
+fn empty_variables_count_as_unset() {
+    let vars = env(&[
+        ("APKHAUL_CONFIG", ""),
+        ("APKHAUL_PROXY", ""),
+        ("APKHAUL_READ_TIMEOUT_SECS", ""),
+    ]);
+
+    let config = Config::load_from(None, None, vars, ConfigLayer::default(), STORES).unwrap();
+
+    assert_eq!(config, Config::default());
+}
+
+#[cfg(unix)]
+#[test]
+fn variable_that_is_not_unicode_is_rejected() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let bad = || OsString::from_vec(vec![0xff]);
+    let vars = [("APKHAUL_USER_AGENT".into(), bad())];
+    let message = invalid_config(load("", vars, ConfigLayer::default()));
+    assert!(message.contains("APKHAUL_USER_AGENT"), "{message}");
+
+    let unrelated = [("OTHER".into(), bad()), (bad(), "x".into())];
+    load("", unrelated, ConfigLayer::default()).unwrap();
+}
+
+#[test]
+fn only_the_default_file_may_be_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("config.toml");
+    let cli = ConfigLayer::default;
+
+    let config = Config::load_from(None, Some(missing.clone()), NO_ENV, cli(), STORES).unwrap();
+    assert_eq!(config, Config::default());
+
+    let explicit = Config::load_from(Some(&missing), None, NO_ENV, cli(), STORES);
+    assert!(matches!(explicit, Err(Error::Io { .. })), "{explicit:?}");
+
+    let vars = [("APKHAUL_CONFIG".into(), missing.clone().into())];
+    let from_env = Config::load_from(None, None, vars, cli(), STORES);
+    assert!(matches!(from_env, Err(Error::Io { .. })), "{from_env:?}");
+
+    let unreadable = Config::load_from(None, Some(dir.path().into()), NO_ENV, cli(), STORES);
+    assert!(
+        matches!(unreadable, Err(Error::Io { .. })),
+        "{unreadable:?}"
+    );
+}
+
+#[test]
+fn named_file_wins_over_the_environment_and_the_default() {
+    let named = file("network.user_agent = 'named'");
+    let from_env = file("network.user_agent = 'env'");
+    let default = file("network.user_agent = 'default'");
+    let vars = [("APKHAUL_CONFIG".into(), from_env.path().into())];
+    let load = |path, vars: &[(OsString, OsString)]| {
+        let default = Some(default.path().to_owned());
+        Config::load_from(path, default, vars.to_vec(), ConfigLayer::default(), STORES)
+            .unwrap()
+            .network
+            .user_agent
+    };
+
+    assert_eq!(load(Some(named.path()), &vars), "named");
+    assert_eq!(load(None, &vars), "env");
+    assert_eq!(load(None, &[]), "default");
+}
+
+/// Runs itself in a child process, because a test can't change its own environment safely.
+#[test]
+fn load_uses_the_environment_and_the_default_file() {
+    const CHILD: &str = "TEST_LOAD_IN_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let config = Config::load(None, user_agent("cli"), STORES).unwrap();
+        assert_eq!(config.network.user_agent, "cli");
+        assert_eq!(config.network.read_timeout_secs.get(), 2);
+        assert_eq!(config.network.connect_timeout_secs.get(), 1);
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("apkhaul")).unwrap();
+    let text = "[network]\nconnect_timeout_secs = 1\nread_timeout_secs = 1";
+    std::fs::write(dir.path().join("apkhaul").join("config.toml"), text).unwrap();
+
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("APKHAUL_") {
+            command.env_remove(name);
+        }
+    }
+    let output = command
+        .arg("config::tests::load_uses_the_environment_and_the_default_file")
+        .args(["--exact", "--nocapture"])
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("APPDATA", dir.path())
+        .env("APKHAUL_READ_TIMEOUT_SECS", "2")
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+#[test]
+fn file_that_is_not_utf_8_is_malformed() {
+    let mut file = file("");
+    file.write_all(&[0xff]).unwrap();
+
+    let cli = ConfigLayer::default();
+    let message = invalid_config(Config::load_from(
+        Some(file.path()),
+        None,
+        NO_ENV,
+        cli,
+        STORES,
+    ));
+
+    assert!(message.contains("UTF-8"), "{message}");
+}
+
+#[test]
+fn error_names_the_file() {
+    let file = file("typo = 1");
+
+    let cli = ConfigLayer::default();
+    let result = Config::load_from(Some(file.path()), None, NO_ENV, cli, STORES);
+
+    let message = invalid_config(result);
+    let path = file.path().display().to_string();
+    assert!(message.contains(&path), "{message}");
+}

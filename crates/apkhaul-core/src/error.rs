@@ -1,0 +1,157 @@
+//! The error type of the library.
+
+use std::time::Duration;
+
+use serde::ser::{Serialize, SerializeStruct, Serializer};
+
+use crate::model::{Abi, Checksum, PackageId, VersionQuery};
+
+#[cfg(test)]
+mod tests;
+
+/// Result of a library call.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Why an operation failed.
+///
+/// The variant decides whether the resolver tries the next store and which exit code the user
+/// gets, so an adapter must not report a block, an auth failure, or a response it can't parse as
+/// one of the "not found" variants. Neither the messages nor the sources may contain credentials or
+/// download URLs.
+///
+/// The JSON form has the [`kind`](Self::kind) and the message together with those of the sources.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The store doesn't have the package.
+    #[error("package {0} not found")]
+    NotFound(PackageId),
+
+    /// The store has the package, but not the requested version.
+    #[error("version {version} of {package} not found")]
+    VersionNotFound {
+        /// Requested package.
+        package: PackageId,
+        /// Requested version.
+        version: VersionQuery,
+    },
+
+    /// The version exists, but not for any of the requested ABIs.
+    #[error("{package} has no build for {}", join(requested))]
+    ArchNotAvailable {
+        /// Requested package.
+        package: PackageId,
+        /// Requested ABIs in order of preference.
+        requested: Vec<Abi>,
+    },
+
+    /// The store needs credentials, or it rejected the ones it got.
+    #[error("authentication required: {0}")]
+    AuthRequired(String),
+
+    /// The store answers, but refuses more requests for now.
+    #[error("rate limited{}", retry_hint(*retry_after))]
+    RateLimited {
+        /// How long the store asked to wait, if it said so.
+        retry_after: Option<Duration>,
+    },
+
+    /// The store served a CAPTCHA or another anti-bot page instead of an answer.
+    #[error("blocked by the anti-bot protection of the store")]
+    BlockedByAntiBot,
+
+    /// A file doesn't have the checksum it must have.
+    #[error("checksum mismatch: expected {expected}, got {actual}")]
+    ChecksumMismatch {
+        /// Checksum the store or the user named.
+        expected: Checksum,
+        /// Checksum of the file.
+        actual: Checksum,
+    },
+
+    /// A signature is invalid, or the file is signed by someone else.
+    #[error("signature mismatch: {0}")]
+    SignatureMismatch(String),
+
+    /// The store or the file format can't do what was asked.
+    #[error("not supported: {0}")]
+    Unsupported(String),
+
+    /// The configuration is malformed or contradictory.
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
+
+    /// A request failed, or the server answered with an unexpected status.
+    #[error("{message}")]
+    Http {
+        /// Status of the response, or `None` if there was no response.
+        status: Option<u16>,
+        /// What failed.
+        message: String,
+        /// Underlying error. It must not contain the URL of the request.
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
+
+    /// A local file operation failed.
+    #[error("{context}")]
+    Io {
+        /// What failed, with the path.
+        context: String,
+        /// Underlying error.
+        source: std::io::Error,
+    },
+
+    /// Data doesn't have the format it must have.
+    #[error("{0}")]
+    Parse(String),
+}
+
+impl Error {
+    /// Stable name of the variant for machine-readable output.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::NotFound(_) => "not_found",
+            Self::VersionNotFound { .. } => "version_not_found",
+            Self::ArchNotAvailable { .. } => "arch_not_available",
+            Self::AuthRequired(_) => "auth_required",
+            Self::RateLimited { .. } => "rate_limited",
+            Self::BlockedByAntiBot => "blocked_by_anti_bot",
+            Self::ChecksumMismatch { .. } => "checksum_mismatch",
+            Self::SignatureMismatch(_) => "signature_mismatch",
+            Self::Unsupported(_) => "unsupported",
+            Self::InvalidConfig(_) => "invalid_config",
+            Self::Http { .. } => "http",
+            Self::Io { .. } => "io",
+            Self::Parse(_) => "parse",
+        }
+    }
+}
+
+impl Serialize for Error {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut message = self.to_string();
+        let mut source = std::error::Error::source(self);
+        while let Some(error) = source {
+            message = format!("{message}: {error}");
+            source = error.source();
+        }
+        let mut fields = serializer.serialize_struct("Error", 2)?;
+        fields.serialize_field("kind", self.kind())?;
+        fields.serialize_field("message", &message)?;
+        fields.end()
+    }
+}
+
+fn join(abis: &[Abi]) -> String {
+    abis.iter()
+        .map(|abi| abi.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn retry_hint(retry_after: Option<Duration>) -> String {
+    retry_after.map_or_else(String::new, |wait| {
+        format!(", retry after {} s", wait.as_millis().div_ceil(1000))
+    })
+}
