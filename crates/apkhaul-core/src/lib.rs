@@ -17,6 +17,7 @@ pub mod download;
 pub mod error;
 pub mod http;
 pub mod model;
+mod protobuf;
 pub mod store;
 pub mod stores;
 
