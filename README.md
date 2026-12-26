@@ -21,7 +21,7 @@ Each [release](https://github.com/RankoR/apkhaul/releases) has an archive for th
 | --- | --- |
 | Linux with glibc 2.34 or newer, such as Debian 12, Ubuntu 22.04, or RHEL 9 | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
 | Any other Linux on x86_64 | `x86_64-unknown-linux-musl` |
-| macOS | `aarch64-apple-darwin`, `x86_64-apple-darwin` |
+| macOS on Apple silicon | `aarch64-apple-darwin` |
 | Windows | `x86_64-pc-windows-msvc` |
 
 Unpack it and put `apkhaul` into a directory in your `PATH`. On Linux, it needs the CA certificates of the system, which are usually in the package `ca-certificates`. macOS may refuse to start it, because Apple hasn't notarized it. `xattr -d com.apple.quarantine apkhaul` allows it.
