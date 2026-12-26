@@ -1,0 +1,141 @@
+# To release a version, set it in Cargo.toml, merge that, and push the tag `v<version>` on the merged
+# commit. A version with a hyphen, such as 1.0.0-rc.1, is a pre-release. If the last job fails, run it
+# again before pushing the next tag, because an older version could become the latest release otherwise.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  queue: max # by default, a third tag would cancel the waiting second one
+
+jobs:
+  tag:
+    name: Check the tag
+    if: github.repository == 'RankoR/apkhaul'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # with all branches
+      - env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME isn't v$version, the version in Cargo.toml"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The commit of $GITHUB_REF_NAME isn't on main"
+            exit 1
+          fi
+          released=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if grep --fixed-strings --line-regexp "$GITHUB_REF_NAME" <<< "$released"; then
+            echo "::error::$GITHUB_REF_NAME is released already"
+            exit 1
+          fi
+
+  build:
+    name: Build
+    needs: tag
+    uses: $/.github/workflows/build.yml
+
+  attest:
+    name: Attest the provenance
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: archives
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - id: image
+        run: |
+          skopeo inspect --raw oci-archive:image.tar > manifest.json
+          echo "digest=sha256:$(sha256sum manifest.json | cut --delimiter=' ' --fields=1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: archives/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/rankor/apkhaul
+          subject-digest: ${{ steps.image.outputs.digest }}
+
+  image:
+    name: Publish the image
+    needs: attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      latest: ${{ steps.push.outputs.latest }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - id: push
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          push() {
+            skopeo copy --all --preserve-digests oci-archive:image.tar "docker://ghcr.io/rankor/apkhaul:$1"
+          }
+          push "${GITHUB_REF_NAME#v}"
+          # The runs can be in another order than the versions.
+          released=$(gh release list --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')
+          highest=$(printf '%s\n' "$released" "$GITHUB_REF_NAME" | sort --version-sort | tail --lines=1)
+          latest=false
+          case "$GITHUB_REF_NAME" in
+            *-*) ;; # a pre-release
+            "$highest")
+              push latest
+              latest=true
+              ;;
+          esac
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
+  # Comes last, because a release tells people that everything is there. It also makes `tag` refuse
+  # another run.
+  release:
+    name: Publish the release
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: archives
+      - env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ needs.image.outputs.latest }}
+        run: |
+          case "$GITHUB_REF_NAME" in
+            *-*) kind=--prerelease ;;
+            *) kind= ;;
+          esac
+          # Without --latest, GitHub would show a fix for an old version as the latest release.
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest="$LATEST" $kind archives/*

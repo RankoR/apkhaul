@@ -123,11 +123,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  docker:
+    name: Docker image from source
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag apkhaul .
+      - run: docker run --rm apkhaul --version
+
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      release: ${{ steps.release.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # for a PR, the merge commit and its parents
+      - name: Find out whether to try a release build
+        id: release
+        run: |
+          pattern='^(\.dockerignore|\.github/.*|Cargo\.(lock|toml)|Dockerfile|crates/[^/]*/Cargo\.toml|rust-toolchain\.toml)$'
+          changed=$(git diff --no-renames --name-only HEAD^1 HEAD)
+          release=false
+          # A push to main needs one for the image `edge`.
+          if [ "$GITHUB_EVENT_NAME" = push ] || grep --extended-regexp "$pattern" <<< "$changed"; then
+            release=true
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  release-build:
+    name: Release build
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
+    uses: $/.github/workflows/build.yml
+
   # The only check required by the ruleset on main. Add new jobs to `needs` and
   # to the comparison in the script.
   required:
     name: CI passed
-    needs: [quality, test, msrv, cross, supply-chain, workflows]
+    needs: [quality, test, msrv, cross, supply-chain, workflows, docker, changes, release-build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -139,9 +179,37 @@ jobs:
           CROSS: ${{ needs.cross.result }}
           SUPPLY_CHAIN: ${{ needs.supply-chain.result }}
           WORKFLOWS: ${{ needs.workflows.result }}
+          DOCKER: ${{ needs.docker.result }}
+          CHANGES: ${{ needs.changes.result }}
+          RELEASE_BUILD: ${{ needs.release-build.result }}
+          RELEASE_BUILD_NEEDED: ${{ needs.changes.outputs.release }}
         run: |
           echo "quality=$QUALITY test=$TEST msrv=$MSRV cross=$CROSS"
-          echo "supply-chain=$SUPPLY_CHAIN workflows=$WORKFLOWS"
-          for result in "$QUALITY" "$TEST" "$MSRV" "$CROSS" "$SUPPLY_CHAIN" "$WORKFLOWS"; do
+          echo "supply-chain=$SUPPLY_CHAIN workflows=$WORKFLOWS docker=$DOCKER changes=$CHANGES"
+          echo "release-build=$RELEASE_BUILD needed=$RELEASE_BUILD_NEEDED"
+          for result in "$QUALITY" "$TEST" "$MSRV" "$CROSS" "$SUPPLY_CHAIN" "$WORKFLOWS" "$DOCKER" "$CHANGES"; do
             [ "$result" = success ]
           done
+          if [ "$RELEASE_BUILD_NEEDED" = false ]; then
+            [ "$RELEASE_BUILD" = skipped ]
+          else
+            [ "$RELEASE_BUILD" = success ]
+          fi
+
+  edge:
+    name: Publish the image edge
+    needs: [required, release-build]
+    if: github.event_name == 'push' && github.repository == 'RankoR/apkhaul'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          skopeo copy --all --preserve-digests oci-archive:image.tar docker://ghcr.io/rankor/apkhaul:edge
