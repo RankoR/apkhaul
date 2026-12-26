@@ -10,7 +10,7 @@ use crate::{Error, Result};
 ///
 /// The set is empty if there is no native code, so that the package runs on every ABI. The JSON form
 /// is then `["universal"]`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(into = "Vec<Abi>")]
 pub struct Abis(BTreeSet<Abi>);
 

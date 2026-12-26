@@ -122,8 +122,10 @@ pub(super) fn used_paths(dest: &Path) -> [PathBuf; 3] {
     [dest.to_owned(), part, info]
 }
 
-/// The same for all paths that lead to the same file on a file system that ignores case and has no links.
-pub(super) fn path_key(path: &Path) -> String {
+/// A key that is the same for all paths that lead to the same file on a file system that ignores case and
+/// has no links. It is only for comparing them.
+#[must_use]
+pub fn path_key(path: &Path) -> String {
     let mut key = PathBuf::new();
     for component in path.components() {
         if component == Component::ParentDir && key.file_name().is_some() {

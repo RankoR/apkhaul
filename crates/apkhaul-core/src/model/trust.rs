@@ -1,6 +1,9 @@
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
 
 /// How far a source is trusted to deliver what the developer published.
 ///
@@ -22,6 +25,14 @@ impl TrustLevel {
     /// Lowest level that is accepted unless somebody asks for another one.
     pub const DEFAULT_MINIMUM: Self = Self::ThirdPartyTrusted;
 
+    /// All levels, the least trusted one first.
+    pub const ALL: [Self; 4] = [
+        Self::ThirdPartyUntrusted,
+        Self::ThirdPartyTrusted,
+        Self::OfficialStore,
+        Self::VerifiedOfficial,
+    ];
+
     /// Name of the level, as in the JSON form.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -31,6 +42,16 @@ impl TrustLevel {
             Self::OfficialStore => "official_store",
             Self::VerifiedOfficial => "verified_official",
         }
+    }
+}
+
+impl FromStr for TrustLevel {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self> {
+        let mut levels = Self::ALL.into_iter();
+        let level = levels.find(|level| level.as_str() == name);
+        level.ok_or_else(|| Error::Parse(format!("unknown trust level {name:?}")))
     }
 }
 

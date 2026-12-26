@@ -151,6 +151,21 @@ impl ResolverError {
         };
         Self { cause, passed_over }
     }
+
+    /// Whether a batch should end with it, because it is about the request, the configuration, or an account.
+    /// Only the user can correct that. Packages after it may have other stores, but most of them would fail
+    /// for the same reason.
+    #[must_use]
+    pub const fn ends_a_batch(&self) -> bool {
+        matches!(
+            self.cause,
+            Cause::Stopped { source: None, .. }
+                | Cause::Stopped {
+                    error: Error::InvalidConfig(_) | Error::AuthRequired(_),
+                    ..
+                }
+        )
+    }
 }
 
 /// What the answers of all stores amount to if there is no result.

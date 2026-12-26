@@ -265,6 +265,10 @@ criteria = "safe-to-deploy"
 version = "2.15.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.indicatif]]
+version = "0.18.6"
+criteria = "safe-to-deploy"
+
 [[exemptions.ipnet]]
 version = "2.12.3"
 criteria = "safe-to-deploy"
@@ -351,6 +355,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.pin-project-lite]]
 version = "0.2.19"
+criteria = "safe-to-deploy"
+
+[[exemptions.portable-atomic]]
+version = "1.15.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.potential_utf]]
@@ -615,6 +623,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.unicode-ident]]
 version = "1.0.27"
+criteria = "safe-to-deploy"
+
+[[exemptions.unit-prefix]]
+version = "0.5.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.untrusted]]

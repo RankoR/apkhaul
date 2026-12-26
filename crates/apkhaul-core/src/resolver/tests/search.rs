@@ -226,6 +226,8 @@ async fn error_decides_whether_the_next_store_is_asked() {
         } else {
             let failure = result.unwrap_err();
             assert_eq!(outcomes(&failure), [("before", Outcome::Unavailable)]);
+            let is_local = matches!(kind, "io" | "already_exists");
+            assert_eq!(failure.ends_a_batch(), !is_local, "{kind}");
             let Cause::Stopped { source, error } = failure.cause else {
                 panic!("{kind}: {failure:?}");
             };
@@ -271,6 +273,7 @@ async fn failure_of_all_stores_is_summed_up() {
         assert_eq!(failure.passed_over.len(), count);
         let json = serde_json::to_value(&failure).unwrap();
         assert_eq!(json["cause"], cause, "{failure:?}");
+        assert!(!failure.ends_a_batch());
     }
 }
 
@@ -393,6 +396,7 @@ async fn malformed_query_reaches_no_store() {
     let message = describe(&failure);
     assert!(message.starts_with("the request is invalid: "), "{message}");
     assert!(matches!(failure.cause, Cause::Stopped { source: None, .. }));
+    assert!(failure.ends_a_batch());
     assert!(setup.asked().is_empty());
 }
 
