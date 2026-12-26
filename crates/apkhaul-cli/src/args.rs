@@ -83,13 +83,31 @@ pub struct GlobalArgs {
 pub enum Command {
     /// Download packages from the first store that has them
     ///
-    /// The stores are asked one after another. If one fails or delivers
+    /// The stores are asked in the order that `apkhaul sources` shows. If one fails or delivers
     /// something that a check refuses, the next one is asked. The files of a package get to their places
     /// only after all of them have passed the checks: the size and the checksum that the store names,
     /// and the signature, package ID, version, and ABIs of each APK.
     ///
     /// An interrupted download is continued by the next one.
     Download(Box<DownloadArgs>),
+
+    /// List the versions of packages in all stores that can tell
+    Versions {
+        #[arg(value_name = PACKAGE, required = true, help = PACKAGE_HELP)]
+        packages: Vec<PackageSpec>,
+
+        #[command(flatten)]
+        search: SearchArgs,
+    },
+
+    /// Show the stores, how far they are trusted, and which of them are asked
+    ///
+    /// CAN says what a store supports: `versions` that it can list them, @NAME and @code:N that a version
+    /// can be requested by its name or its code. A store that can't list its versions often has only the
+    /// current one, and then a request for another one doesn't find it.
+    ///
+    /// Of the address of an F-Droid repository, only the server is shown.
+    Sources,
 
     /// Get credentials for a store
     #[command(subcommand)]
@@ -161,7 +179,8 @@ impl Command {
     pub fn sources(&self) -> &[String] {
         match self {
             Self::Download(args) => &args.search.sources,
-            Self::Auth(_) | Self::Verify { .. } => &[],
+            Self::Versions { search, .. } => &search.sources,
+            Self::Sources | Self::Auth(_) | Self::Verify { .. } => &[],
         }
     }
 }

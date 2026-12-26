@@ -80,12 +80,12 @@ impl SignatureCoverage {
     }
 }
 
-/// Versions of a package in all stores that could answer.
+/// Versions of a package in all stores that have one that matches.
 #[derive(Debug, Serialize)]
 pub struct VersionReport {
     /// The versions, in the order of the stores and then in that of each store.
     pub versions: Vec<ListedVersion>,
-    /// Stores without an answer, in their order.
+    /// The other stores, in their order.
     pub passed_over: Vec<PassedOver>,
 }
 

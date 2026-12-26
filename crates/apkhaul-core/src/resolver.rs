@@ -18,7 +18,7 @@ use crate::download::{DownloadRequest, Progress, ProgressCallback};
 use crate::error::describe;
 use crate::model::{
     ArtifactKind, DownloadArtifact, PackageId, ReleaseVariant, ResolveQuery, ResolvedRelease,
-    TrustLevel,
+    TrustLevel, VersionQuery,
 };
 use crate::registry::Source;
 use crate::{Error, Result};
@@ -267,9 +267,8 @@ impl Resolver {
     ///
     /// # Errors
     ///
-    /// [`ResolverError`] if no store answered. As long as one did, the errors of the others are only in
-    /// the report. An empty list means that a store has the package, but no version that matches. If the
-    /// code for a store panics, this store counts as failed.
+    /// [`ResolverError`] if no store named a version that matches. As long as one did, the errors of the
+    /// others are only in the report. If the code for a store panics, this store counts as failed.
     pub async fn list_versions(
         &self,
         app_id: &PackageId,
@@ -296,6 +295,10 @@ impl Resolver {
         for (source, answer) in self.sources.iter().zip(answers) {
             let source = source.store.id().to_owned();
             match answer {
+                Ok(found) if found.is_empty() => {
+                    let error = no_match(app_id, query);
+                    passed_over.push(pass_over(source, app_id, Outcome::Unavailable, error));
+                }
                 Ok(found) => versions.extend(found.into_iter().map(|version| ListedVersion {
                     source: source.clone(),
                     version,
@@ -314,6 +317,22 @@ impl Resolver {
             versions,
             passed_over,
         })
+    }
+}
+
+/// The error for a store that has the package, but listed nothing. It doesn't say which part of the query
+/// has no match, so a requested version counts more than the ABIs.
+fn no_match(app_id: &PackageId, query: &ResolveQuery) -> Error {
+    if query.version == VersionQuery::Latest && !query.abis.is_empty() {
+        Error::ArchNotAvailable {
+            package: app_id.clone(),
+            requested: query.abis.clone(),
+        }
+    } else {
+        Error::VersionNotFound {
+            package: app_id.clone(),
+            version: query.version.clone(),
+        }
     }
 }
 

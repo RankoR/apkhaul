@@ -165,7 +165,8 @@ impl Repository {
     }
 
     /// The main address and the mirrors.
-    pub(super) fn addresses(&self) -> (&DownloadUrl, &[DownloadUrl]) {
+    #[must_use]
+    pub fn addresses(&self) -> (&DownloadUrl, &[DownloadUrl]) {
         (&self.url, &self.mirrors)
     }
 }
