@@ -172,6 +172,11 @@ async fn refusal_is_not_an_empty_result() {
             "retry after 600 s",
         ),
         (
+            playhound::Error::Blocked,
+            "blocked_by_anti_bot",
+            "blocked by the anti-bot protection",
+        ),
+        (
             playhound::Error::HttpStatus { status: 403 },
             "http",
             "Google Play answered 403",

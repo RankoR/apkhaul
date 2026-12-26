@@ -367,7 +367,7 @@ fn set_up(
             config.network.connect_timeout_secs.get(),
         ))
         .read_timeout(Duration::from_secs(config.network.read_timeout_secs.get()))
-        // Another crate turns on these features of reqwest, and then it would unpack every response itself
+        // Another crate can turn on these features of reqwest, and then it would unpack every response itself
         // and hide that it was compressed. A file has to arrive as it is, and `Body` has the limits.
         .no_gzip()
         .no_brotli()
