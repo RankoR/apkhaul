@@ -7,8 +7,8 @@ use super::signer::names;
 use super::{DownloadedVariant, PackageRequest};
 use crate::archive::PackageInfo;
 use crate::error::describe;
-use crate::model::Checksum;
-use crate::signers::SignerLookup;
+use crate::model::{Checksum, PackageId};
+use crate::signers::{SignerLookup, SignerSource};
 use crate::store::StoreCapabilities;
 use crate::{Error, Result};
 
@@ -34,40 +34,55 @@ pub enum SignerCheck {
     /// The store [vouches for it](StoreCapabilities::vouches_for_signer).
     Vouched,
     /// Google Play shows the same one, or the one that it has replaced.
-    Match,
+    Match {
+        /// Where that is from.
+        source: SignerSource,
+    },
     /// Google Play shows another one, and the request accepts that.
     Mismatch {
+        /// Where that is from.
+        source: SignerSource,
         /// The certificates that Google Play shows.
         known: Vec<Checksum>,
+        /// Why Google Play itself doesn't confirm what the local list says, which can be outdated.
+        error: Option<Error>,
     },
     /// Google Play doesn't have the app.
-    NotListed,
+    NotListed {
+        /// Where that is from. It is the local list only if Google Play itself isn't asked.
+        source: SignerSource,
+    },
     /// Google Play couldn't be asked, or its answer can't be read.
     LookupFailed {
         /// What happened.
         error: Error,
     },
-    /// The lookup is turned off.
+    /// There is no lookup.
     Off,
+}
+
+/// What a lookup has said.
+struct Answer {
+    source: SignerSource,
+    signers: Result<Vec<Checksum>>,
+    /// How many lookups come after it.
+    left: usize,
 }
 
 /// The signers that Google Play shows for the requested package. All stores of a search share it.
 pub(super) struct KnownSigners<'a> {
     request: &'a PackageRequest,
-    lookup: Option<&'a Arc<dyn SignerLookup>>,
+    lookups: &'a [Arc<dyn SignerLookup>],
     /// The lookup, while it runs. It ends with the search.
-    task: JoinSet<Result<Vec<Checksum>>>,
-    answer: Option<Result<Vec<Checksum>>>,
+    task: JoinSet<Option<Answer>>,
+    answer: Option<Answer>,
 }
 
 impl<'a> KnownSigners<'a> {
-    pub(super) fn new(
-        request: &'a PackageRequest,
-        lookup: Option<&'a Arc<dyn SignerLookup>>,
-    ) -> Self {
+    pub(super) fn new(request: &'a PackageRequest, lookups: &'a [Arc<dyn SignerLookup>]) -> Self {
         Self {
             request,
-            lookup,
+            lookups,
             task: JoinSet::new(),
             answer: None,
         }
@@ -79,7 +94,9 @@ impl<'a> KnownSigners<'a> {
         if self.without_lookup(store)?.is_some() {
             return Ok(());
         }
-        self.start();
+        if self.answer.is_none() && self.task.is_empty() {
+            self.start(self.lookups);
+        }
         if !self.is_required() {
             return Ok(());
         }
@@ -98,41 +115,79 @@ impl<'a> KnownSigners<'a> {
         if let Some(check) = self.without_lookup(store)? {
             return Ok(check);
         }
-        let answer = self.take_answer().await;
+        let mut answer = self.take_answer().await;
         self.check_known(&answer)?;
-        let known = match answer {
-            Ok(known) => known,
-            Err(Error::NotFound(_)) => return Ok(SignerCheck::NotListed),
-            Err(error) => return Ok(SignerCheck::LookupFailed { error }),
-        };
-        let mut packages = variants.iter().map(|variant| &variant.package);
-        let Some(other) = packages.find(|package| !is_signed_by_one_of(package, &known)) else {
-            return Ok(SignerCheck::Match);
-        };
-        if self.request.signer_policy == SignerPolicy::AcceptAny {
-            return Ok(SignerCheck::Mismatch { known });
+        loop {
+            let Answer {
+                source,
+                signers,
+                left,
+            } = answer;
+            let known = match signers {
+                Ok(known) => known,
+                Err(Error::NotFound(_)) => return Ok(SignerCheck::NotListed { source }),
+                Err(error) => return Ok(SignerCheck::LookupFailed { error }),
+            };
+            let mut packages = variants.iter().map(|variant| &variant.package);
+            let Some(other) = packages.find(|package| !is_signed_by_one_of(package, &known)) else {
+                return Ok(SignerCheck::Match { source });
+            };
+            let mut unconfirmed = None;
+            if left > 0 {
+                // The developer can have published the app again with another key.
+                self.start(&self.lookups[self.lookups.len() - left..]);
+                let newer = self.take_answer().await;
+                match newer.signers {
+                    Ok(_) => {
+                        answer = newer;
+                        continue;
+                    }
+                    Err(error) => unconfirmed = Some(error),
+                }
+            }
+            if self.request.signer_policy == SignerPolicy::AcceptAny {
+                return Ok(SignerCheck::Mismatch {
+                    source,
+                    known,
+                    error: unconfirmed,
+                });
+            }
+            let reason = match unconfirmed {
+                None => String::new(),
+                Some(Error::NotFound(_)) => ", and Google Play doesn't have it now".to_owned(),
+                Some(error) => format!(", and asking Google Play failed: {}", describe(&error)),
+            };
+            let shown: Vec<_> = known.iter().map(ToString::to_string).collect();
+            let shown_by = match source {
+                SignerSource::LocalList => "the local list of signers has",
+                SignerSource::GooglePlay => "Google Play shows",
+            };
+            let error = Error::SignatureMismatch(format!(
+                "it is signed by {}, but {shown_by} {}{reason}",
+                names(&other.signers),
+                shown.join(" or ")
+            ));
+            // The next store needs it too.
+            self.answer = Some(Answer {
+                source,
+                signers: Ok(known),
+                left,
+            });
+            return Err(error);
         }
-        let shown: Vec<_> = known.iter().map(ToString::to_string).collect();
-        let error = Error::SignatureMismatch(format!(
-            "it is signed by {}, but Google Play shows {}",
-            names(&other.signers),
-            shown.join(" or ")
-        ));
-        // The next store needs it too.
-        self.answer = Some(Ok(known));
-        Err(error)
     }
 
-    /// The result, if it doesn't depend on Google Play. It is an error if it should, but nobody can be asked.
+    /// The result, if it doesn't depend on a lookup. It is an error if it should, but there is none.
     fn without_lookup(&self, store: StoreCapabilities) -> Result<Option<SignerCheck>> {
         if self.request.signers.is_some() {
             Ok(Some(SignerCheck::Expected))
         } else if store.vouches_for_signer {
             Ok(Some(SignerCheck::Vouched))
-        } else if self.lookup.is_some() {
+        } else if !self.lookups.is_empty() {
             Ok(None)
         } else if self.is_required() {
-            Err(self.unknown(Some("asking Google Play for it is turned off".into())))
+            let reason = "there is no local list of signers, and asking Google Play is turned off";
+            Err(self.unknown(Some(reason.into())))
         } else {
             Ok(Some(SignerCheck::Off))
         }
@@ -149,39 +204,61 @@ impl<'a> KnownSigners<'a> {
         }
     }
 
-    fn start(&mut self) {
-        if let Some(lookup) = self.lookup
-            && self.answer.is_none()
-            && self.task.is_empty()
-        {
-            let (lookup, package) = (Arc::clone(lookup), self.request.package_id.clone());
-            self.task
-                .spawn(async move { lookup.signers(&package).await });
-        }
+    /// Starts to ask these lookups, which are the last ones.
+    fn start(&mut self, lookups: &[Arc<dyn SignerLookup>]) {
+        let (lookups, package) = (lookups.to_vec(), self.request.package_id.clone());
+        self.task.spawn(ask(lookups, package));
     }
 
     /// Waits for the answer. Whoever needs it again has to put it back.
-    async fn take_answer(&mut self) -> Result<Vec<Checksum>> {
-        self.start();
+    async fn take_answer(&mut self) -> Answer {
         if let Some(answer) = self.answer.take() {
             return answer;
         }
-        let answer = self.task.join_next().await.and_then(Result::ok);
+        let answer = self.task.join_next().await.and_then(Result::ok).flatten();
         // The message of a panic isn't repeated, because it can have a part of the answer.
-        answer.unwrap_or_else(|| {
-            let what = "a bug in apkhaul made the lookup of the signer fail";
-            Err(Error::Parse(what.into()))
+        answer.unwrap_or_else(|| Answer {
+            source: SignerSource::GooglePlay,
+            signers: Err(Error::Parse(
+                "a bug in apkhaul made the lookup of the signer fail".into(),
+            )),
+            left: 0,
         })
     }
 
     /// Fails if the signer has to be known, but isn't.
-    fn check_known(&self, answer: &Result<Vec<Checksum>>) -> Result<()> {
-        match answer {
-            Err(Error::NotFound(_)) if self.is_required() => Err(self.unknown(None)),
-            Err(error) if self.is_required() => Err(self.unknown(Some(describe(error)))),
-            _ => Ok(()),
+    fn check_known(&self, answer: &Answer) -> Result<()> {
+        match (&answer.signers, answer.source) {
+            _ if !self.is_required() => Ok(()),
+            (Ok(_), _) => Ok(()),
+            (Err(Error::NotFound(_)), SignerSource::GooglePlay) => Err(self.unknown(None)),
+            (Err(Error::NotFound(_)), SignerSource::LocalList) => {
+                let reason = "the local list doesn't have it, and asking Google Play is turned off";
+                Err(self.unknown(Some(reason.into())))
+            }
+            (Err(error), _) => Err(self.unknown(Some(describe(error)))),
         }
     }
+}
+
+/// Asks one lookup after another until one has the app or fails.
+async fn ask(lookups: Vec<Arc<dyn SignerLookup>>, package: PackageId) -> Option<Answer> {
+    let mut left = lookups.len();
+    let mut last = None;
+    for lookup in lookups {
+        left -= 1;
+        let answer = Answer {
+            source: lookup.source(),
+            signers: lookup.signers(&package).await,
+            left,
+        };
+        let is_last = !matches!(answer.signers, Err(Error::NotFound(_)));
+        last = Some(answer);
+        if is_last {
+            break;
+        }
+    }
+    last
 }
 
 /// Whether one of the certificates is among the signers of a package or those that they have replaced.

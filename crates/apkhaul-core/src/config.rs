@@ -298,6 +298,15 @@ pub fn default_cache_dir() -> Option<PathBuf> {
     Some(directories.cache_dir().join("apkhaul"))
 }
 
+/// Directory for data that nothing but the user may remove: `apkhaul` in `%APPDATA%` on Windows and in
+/// `$XDG_DATA_HOME` or `~/.local/share` elsewhere. `None` if the system doesn't say where the home
+/// directory is.
+#[must_use]
+pub fn default_data_dir() -> Option<PathBuf> {
+    let directories = etcetera::choose_base_strategy().ok()?;
+    Some(directories.data_dir().join("apkhaul"))
+}
+
 /// `None` if the system doesn't say where the home directory is.
 fn default_file() -> Option<PathBuf> {
     let directories = etcetera::choose_base_strategy().ok()?;

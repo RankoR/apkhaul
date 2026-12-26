@@ -51,6 +51,7 @@ pub fn command(home: &Path, args: &[&str]) -> Command {
         "LOCALAPPDATA",
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
     ] {
         command.env(name, home);
     }

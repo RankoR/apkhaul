@@ -6,6 +6,7 @@ use apkhaul_core::model::{ArtifactKind, Checksum, TrustLevel};
 use apkhaul_core::resolver::{
     DownloadReport, DownloadedArtifact, DownloadedVariant, SignatureCoverage, SignerCheck,
 };
+use apkhaul_core::signers::SignerSource;
 
 use super::other_files;
 use crate::commands::packages::Report;
@@ -103,30 +104,78 @@ fn what_the_signature_does_not_cover_is_named() {
 }
 
 #[test]
-fn people_see_what_google_play_says_about_the_signer() {
+fn people_see_what_confirms_the_signer() {
     let known = Checksum::Sha256([1; 32]);
     let blocked = Error::RateLimited { retry_after: None };
+    let (list, play) = (SignerSource::LocalList, SignerSource::GooglePlay);
     for (signer_check, line, warning) in [
         (SignerCheck::Expected, None, None),
         (SignerCheck::Vouched, None, None),
         (SignerCheck::Off, None, None),
         (
-            SignerCheck::Match,
+            SignerCheck::Match { source: play },
             Some("  Google Play shows the same signer"),
             None,
         ),
         (
-            SignerCheck::NotListed,
+            SignerCheck::Match { source: list },
+            Some("  the signer is the one in the local list"),
+            None,
+        ),
+        (
+            SignerCheck::NotListed { source: play },
             Some("  Google Play doesn't have the app, so nothing confirms the signer"),
             None,
         ),
         (
+            SignerCheck::NotListed { source: list },
+            Some("  the local list of signers doesn't have the app, so nothing confirms the signer"),
+            None,
+        ),
+        (
             SignerCheck::Mismatch {
+                source: play,
                 known: vec![known, known],
+                error: None,
             },
             None,
             Some(format!(
                 "Google Play shows another signer: {known} or {known}"
+            )),
+        ),
+        (
+            SignerCheck::Mismatch {
+                source: list,
+                known: vec![known],
+                error: None,
+            },
+            None,
+            Some(format!(
+                "the local list of signers has another one for the app: {known}"
+            )),
+        ),
+        (
+            SignerCheck::Mismatch {
+                source: list,
+                known: vec![known],
+                error: Some(Error::NotFound("org.example.app".parse().unwrap())),
+            },
+            None,
+            Some(format!(
+                "the local list of signers has another one for the app: {known}, and Google Play \
+                 doesn't have it now"
+            )),
+        ),
+        (
+            SignerCheck::Mismatch {
+                source: list,
+                known: vec![known],
+                error: Some(Error::RateLimited { retry_after: None }),
+            },
+            None,
+            Some(format!(
+                "the local list of signers has another one for the app: {known}, and asking Google \
+                 Play failed: rate limited"
             )),
         ),
         (

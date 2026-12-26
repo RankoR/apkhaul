@@ -8,7 +8,7 @@ use super::{GooglePlaySigners, RETRY};
 use crate::error::describe;
 use crate::http::RetryPolicy;
 use crate::model::{Checksum, PackageId};
-use crate::signers::{SignerLookup, open};
+use crate::signers::SignerLookup;
 use crate::tests::server::{Reply, Server, config};
 use crate::{Error, Result};
 
@@ -323,14 +323,4 @@ fn timeouts_are_those_of_the_configuration() {
     let network =
         format!("[network]\nconnect_timeout_secs = {longest}\nread_timeout_secs = {longest}");
     lookup(&network);
-}
-
-#[test]
-fn configuration_can_turn_it_off() {
-    assert!(open(&config("")).unwrap().is_some());
-    assert!(
-        open(&config("signers.google_play = false"))
-            .unwrap()
-            .is_none()
-    );
 }

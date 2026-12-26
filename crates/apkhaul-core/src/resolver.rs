@@ -119,7 +119,7 @@ pub type EventCallback = Arc<dyn Fn(Event<'_>) + Send + Sync>;
 #[derive(Clone, Debug)]
 pub struct Resolver {
     sources: Vec<Source>,
-    signers: Option<Arc<dyn SignerLookup>>,
+    signers: Vec<Arc<dyn SignerLookup>>,
 }
 
 /// Why a store didn't deliver.
@@ -182,14 +182,17 @@ impl Resolver {
         }
         Ok(Self {
             sources,
-            signers: None,
+            signers: Vec::new(),
         })
     }
 
-    /// Compares the signers of packages with what this lookup says, unless it is `None`.
-    /// [`signers::open`](crate::signers::open) has the one that the configuration asks for.
+    /// Compares the signers of packages with what these lookups say, if there are any.
+    /// [`signers::open`](crate::signers::open) has those that the configuration asks for.
+    ///
+    /// They are asked in this order. The next one is asked if one doesn't have the app or has another signer
+    /// than the package, because its answer can be outdated. What the last one with the app says counts.
     #[must_use]
-    pub fn with_signer_lookup(mut self, signers: Option<Arc<dyn SignerLookup>>) -> Self {
+    pub fn with_signer_lookups(mut self, signers: Vec<Arc<dyn SignerLookup>>) -> Self {
         self.signers = signers;
         self
     }
@@ -215,8 +218,8 @@ impl Resolver {
     ///   the word of the store is enough. Both are logged as warnings.
     /// - The APKs are one base APK and its splits, with the same `versionCode` and signers.
     /// - The native code of all APKs together runs on one of the requested ABIs.
-    /// - Without a [`SignerPin`], the signer is one that Google Play shows, if the resolver has a
-    ///   [lookup](Self::with_signer_lookup). [`SignerPolicy`] says what happens if Google Play shows none.
+    /// - Without a [`SignerPin`], the signer is one that Google Play shows, if the resolver has
+    ///   [lookups](Self::with_signer_lookups). [`SignerPolicy`] says what happens if Google Play shows none.
     ///   This check is left out if the store
     ///   [vouches for the signer](crate::store::StoreCapabilities::vouches_for_signer). The lookup starts when
     ///   a store has the release, and runs while the files are downloaded.
@@ -253,7 +256,7 @@ impl Resolver {
         on_event: Option<&EventCallback>,
     ) -> Result<DownloadReport, ResolverError> {
         check_query(&request.query)?;
-        let mut signers = KnownSigners::new(request, self.signers.as_ref());
+        let mut signers = KnownSigners::new(request, &self.signers);
         let mut files = Files::default();
         let mut passed_over = Vec::new();
         for source in &self.sources {
