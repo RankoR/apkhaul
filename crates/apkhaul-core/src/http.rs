@@ -367,6 +367,12 @@ fn set_up(
             config.network.connect_timeout_secs.get(),
         ))
         .read_timeout(Duration::from_secs(config.network.read_timeout_secs.get()))
+        // Another crate turns on these features of reqwest, and then it would unpack every response itself
+        // and hide that it was compressed. A file has to arrive as it is, and `Body` has the limits.
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
         // A download URL is often signed, and the next host must not learn it.
         .referer(false);
     let Some(proxy) = &store.proxy else {
