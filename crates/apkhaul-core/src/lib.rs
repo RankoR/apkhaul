@@ -20,6 +20,7 @@ pub mod filename;
 pub mod http;
 mod json;
 pub mod model;
+mod play_website;
 mod protobuf;
 pub mod registry;
 pub mod resolver;
