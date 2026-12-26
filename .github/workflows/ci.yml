@@ -16,6 +16,9 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-Dwarnings"
   RUSTDOCFLAGS: "-Dwarnings"
+  # Nobody debugs these programs. Without debug information, they are linked faster and the caches
+  # are smaller.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   quality:
