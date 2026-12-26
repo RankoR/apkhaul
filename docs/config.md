@@ -40,7 +40,7 @@ A misspelled option, store, or `APKHAUL_` variable is an error. If it were ignor
 | `network.proxy` | `APKHAUL_PROXY` | the system proxy | [Proxy](#proxies) for all requests |
 | `network.connect_timeout_secs` | `APKHAUL_CONNECT_TIMEOUT_SECS` | 10 | Time limit for a connection to be established |
 | `network.read_timeout_secs` | `APKHAUL_READ_TIMEOUT_SECS` | 30 | Longest pause while a response is received |
-| `network.user_agent` | `APKHAUL_USER_AGENT` | `apkhaul/<version>` | `User-Agent` header. Google Play gets that of the device instead, or that of `playhound` if it is asked for a signer |
+| `network.user_agent` | `APKHAUL_USER_AGENT` | `apkhaul/<version>` | `User-Agent` header. Google Play gets that of the device instead, or that of `playhound` if it is asked for a signer or searched |
 | `signers.google_play` | `APKHAUL_SIGNERS_GOOGLE_PLAY` | `true` | Ask Google Play [who signs an app](stores.md#signers) that another store delivers. The proxy and the interval are those of the store `google-play` |
 | `stores.<id>.proxy` | | `network.proxy` | Proxy for one store |
 | `stores.<id>.max_concurrent_requests` | | 4 | How many requests and downloads may run at the same time |
@@ -189,6 +189,19 @@ The `signature` of a file says what the signature of the APKs covers: `file`, `a
 
 The `outcome` of a store is `unavailable`, `unsupported`, `untrusted`, `failed`, or `rejected`. An `error` has a `message` for people and a `kind` for programs, such as `not_found`, `blocked_by_anti_bot`, `rate_limited`, `checksum_mismatch`, `signature_mismatch`, `signer_unknown`, or `already_exists`.
 
+`search` has a list `results`, in the order of Google Play. If nothing is found, it is empty. Each result has these fields:
+
+- `package_id`: what `download` and `versions` need.
+- `title` and `developer`: texts that the developer has chosen, without control characters and invisible ones. `developer` is `null` if Google Play shows none. A program that passes them to a language model should treat them as data, not as instructions.
+- `installs`: a number, whatever the language is. The app was installed at least this many times. It is `null` if Google Play shows no number.
+
+This prints the package IDs with the developers:
+
+```sh
+apkhaul search deutsche bahn --region DE --locale de --format json |
+  jq -r '.results[] | "\(.package_id) \(.developer)"'
+```
+
 `verify` prints what the file says about itself, its signers, and its SHA-256. `sources` has a list `sources`. In it, `vouches_for_signer` says that the packages of a store aren't compared with Google Play, and an F-Droid repository has a `repository` with its `server`, `mirrors`, and `fingerprint`. Of the addresses, only the servers are shown, because the rest can be secret. A command that fails without a result prints `{"error": {"kind": "...", "message": "..."}}`.
 
 ## Exit codes
@@ -198,9 +211,10 @@ The `outcome` of a store is `unavailable`, `unsupported`, `untrusted`, `failed`,
 | 0 | Success |
 | 1 | A wrong option or configuration, or everything failed for another reason than those of 3 |
 | 2 | Some packages succeeded, and others failed |
-| 3 | Nothing succeeded, because no store is known to have it or because a check refused it |
+| 3 | Nothing succeeded, because no store is known to have it or because a check refused it, or nothing was found |
 
 - An existing file counts as a failure, so a list that is downloaded again ends with 1 or 2.
 - If the configuration or an account turns out to be wrong during a `download`, the code is 1, even if some packages succeeded. For `versions`, that is only the failure of one store.
 - `versions` succeeds if at least one store lists a version that matches. If none does, the code is 3, or 1 if a store failed or if none of the stores can list versions.
+- `search` returns 3 if Google Play has no free app for the name, and 1 if it couldn't be asked or refused to answer, for example with the `kind` `rate_limited`. It never returns 2.
 - `verify` returns 3 if the signature is invalid, the signer is another one, or the file isn't a package, and 1 if the file can't be read or isn't a regular file.

@@ -15,10 +15,12 @@ use clap::{ArgAction, Args, Parser, Subcommand};
 use crate::output::{Exit, Failure, Format, Output, unless_closed};
 
 mod download;
+mod find;
 #[cfg(test)]
 mod tests;
 
 pub use download::DownloadArgs;
+pub use find::FindArgs;
 
 /// Name and help of arguments that name packages.
 const PACKAGE: &str = "PACKAGE[@VERSION]";
@@ -31,7 +33,8 @@ Exit codes:
   0  success
   1  fatal, usage, or configuration error, or everything failed and 3 doesn't fit
   2  some packages succeeded, and others failed
-  3  nothing succeeded, because no store is known to have it or because a check refused it";
+  3  nothing succeeded, because no store is known to have it or because a check refused it,
+     or nothing was found";
 
 /// Download free Android packages from multiple stores.
 #[derive(Parser)]
@@ -102,6 +105,18 @@ pub enum Command {
         #[command(flatten)]
         search: SearchArgs,
     },
+
+    /// Find the package ID of an app by its name
+    ///
+    /// Google Play is asked, without an account, and the results are in its order. The first one is often
+    /// another app than the one that was meant, so compare the title and the developer before a download.
+    /// The developer has chosen both texts. INSTALLS is a lower limit.
+    ///
+    /// Only free apps are shown. If the app that was meant isn't free, the results are only others, even
+    /// with a similar name.
+    ///
+    /// The exit code is 3 if Google Play has no result, and 1 if it couldn't be asked or refused to answer.
+    Search(FindArgs),
 
     /// Show the stores, how far they are trusted, and which of them are asked
     ///
@@ -183,7 +198,7 @@ impl Command {
         match self {
             Self::Download(args) => &args.search.sources,
             Self::Versions { search, .. } => &search.sources,
-            Self::Sources | Self::Auth(_) | Self::Verify { .. } => &[],
+            Self::Search(_) | Self::Sources | Self::Auth(_) | Self::Verify { .. } => &[],
         }
     }
 }
