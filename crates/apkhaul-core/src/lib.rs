@@ -12,6 +12,7 @@
 )]
 
 pub mod archive;
+pub mod batch;
 pub mod config;
 pub mod download;
 pub mod error;
