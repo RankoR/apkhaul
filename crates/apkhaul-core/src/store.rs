@@ -20,6 +20,10 @@ pub struct StoreCapabilities {
     pub version_name: bool,
     /// Whether a release can be requested by `versionCode`.
     pub version_code: bool,
+    /// Whether the store itself shows who signed a package, so that a comparison with Google Play adds
+    /// nothing: the signed index of an F-Droid repository has the checksum of every APK. Most apps there
+    /// have another signer than on Google Play.
+    pub vouches_for_signer: bool,
 }
 
 /// A source of Android packages.

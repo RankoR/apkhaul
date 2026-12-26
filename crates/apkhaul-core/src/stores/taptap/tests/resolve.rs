@@ -480,6 +480,7 @@ async fn what_the_store_can_not_do_needs_no_request() {
             list_versions: false,
             version_name: true,
             version_code: true,
+            vouches_for_signer: false,
         }
     );
 }

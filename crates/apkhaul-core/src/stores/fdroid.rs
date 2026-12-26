@@ -304,6 +304,7 @@ impl Store for FDroid {
             list_versions: true,
             version_name: true,
             version_code: true,
+            vouches_for_signer: true,
         }
     }
 

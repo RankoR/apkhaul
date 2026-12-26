@@ -46,6 +46,7 @@ fn the_default_order_is_shown() {
     // Not official, but trusted.
     let aptoide = source(&document, "aptoide");
     assert_eq!(aptoide["trusted_by_default"], true);
+    assert_eq!(aptoide["capabilities"]["vouches_for_signer"], false);
     let apkpure = source(&document, "apkpure");
     assert_eq!(apkpure["trusted_by_default"], false);
     assert_eq!(apkpure["repository"], json!(null));
@@ -60,6 +61,7 @@ fn the_default_order_is_shown() {
                 "list_versions": true,
                 "version_name": true,
                 "version_code": true,
+                "vouches_for_signer": true,
             },
             "exclusion": null,
             "repository": {

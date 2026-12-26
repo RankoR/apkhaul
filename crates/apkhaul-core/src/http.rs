@@ -25,7 +25,7 @@ use crate::error::describe;
 use crate::{Error, Result};
 
 use body::Body;
-use pace::Pace;
+pub(crate) use pace::Pace;
 pub use retry::RetryPolicy;
 pub(crate) use retry::{Failure, Retries};
 

@@ -23,6 +23,7 @@ pub mod model;
 mod protobuf;
 pub mod registry;
 pub mod resolver;
+pub mod signers;
 pub mod store;
 pub mod stores;
 pub mod text;

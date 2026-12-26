@@ -19,6 +19,7 @@ fastrand.workspace = true
 flate2.workspace = true
 httpdate.workspace = true
 md-5.workspace = true
+playhound.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true

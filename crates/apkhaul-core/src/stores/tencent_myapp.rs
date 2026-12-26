@@ -81,6 +81,7 @@ impl Store for TencentMyApp {
             list_versions: false,
             version_name: true,
             version_code: true,
+            vouches_for_signer: false,
         }
     }
 

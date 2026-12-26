@@ -54,6 +54,20 @@ A download accepts `third_party_trusted` and higher. `--min-trust` sets another 
 
 A checksum that a store names itself shows that the download is complete, not that the file is genuine.
 
+## Signers
+
+The trust level says how a store gets its files. Whether the right developer has signed a file is another question, and a match with Google Play doesn't raise the level.
+
+F-Droid repositories and `google-play` vouch for the signer of a package themselves. Most apps on F-Droid have another signer than on Google Play, because F-Droid builds and signs them itself. For all other stores, apkhaul asks Google Play for the signers while it downloads the files:
+
+- One of them is enough. Google Play shows the oldest key of an app whose developer has changed it. The package then has to prove that the new key replaces the old one.
+- If the app isn't available in the USA, apkhaul also asks for Germany and India before it takes the signer for unknown.
+- The requests are those of the website, without an account. They don't depend on `--sources` or on whether `google-play` is configured.
+- The requests for one app take no longer than the two [timeouts](config.md#options) together. If they took ten seconds or more to fail, the next four apps get only ten seconds each, unless Google answers again.
+- Where Google is blocked, every package waits for that. [`signers.google_play`](config.md#options) turns the lookup off. `--require-known-signer` then accepts only packages from stores that vouch for the signer.
+
+An expected signer replaces the lookup, and so does `expected_signer` in a [list of packages](config.md#lists-of-packages).
+
 ## F-Droid repositories
 
 Level `verified_official`. The index of a repository is signed, and it has the SHA-256 of every APK. apkhaul knows the certificates of these repositories:

@@ -95,6 +95,7 @@ async fn report_describes_every_file() {
         "package_id": "org.example.app",
         "version_name": "1.2",
         "trust_level": "official_store",
+        "signer_check": { "status": "off" },
         "variants": [{
             "package": package(None, Some("1.2"), "arm64-v8a"),
             "files": [

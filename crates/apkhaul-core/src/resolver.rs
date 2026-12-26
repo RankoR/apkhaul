@@ -1,6 +1,7 @@
 //! Finds a release in several stores, downloads it, and checks that it is the requested one.
 
 mod files;
+mod known_signer;
 mod report;
 mod signer;
 mod verify;
@@ -21,11 +22,14 @@ use crate::model::{
     TrustLevel, VersionQuery,
 };
 use crate::registry::Source;
+use crate::signers::SignerLookup;
 use crate::{Error, Result};
 
 use files::{Files, same_path, used_paths};
+use known_signer::KnownSigners;
 
 pub use files::path_key;
+pub use known_signer::{SignerCheck, SignerPolicy};
 pub use report::{
     Cause, DownloadReport, DownloadedArtifact, DownloadedVariant, ListedVersion, Outcome,
     PassedOver, ResolverError, SignatureCoverage, VersionReport,
@@ -46,14 +50,17 @@ pub struct PackageRequest {
     pub query: ResolveQuery,
     /// Lowest acceptable trust level. A store that can't reach it isn't even asked.
     pub min_trust: TrustLevel,
-    /// Who must have signed every APK, or `None` for anyone.
+    /// Who must have signed every APK, or `None` if `signer_policy` decides.
     pub signers: Option<SignerPin>,
+    /// What to do if there is no `signers`, and Google Play shows another signer or none.
+    pub signer_policy: SignerPolicy,
     /// Replace files that exist at the destinations.
     pub overwrite: bool,
 }
 
 impl PackageRequest {
-    /// Request for the newest release that is trusted by default, from any signer.
+    /// Request for the newest release that is trusted by default, from any signer except one that
+    /// contradicts Google Play.
     #[must_use]
     pub fn new(package_id: PackageId) -> Self {
         Self {
@@ -61,6 +68,7 @@ impl PackageRequest {
             query: ResolveQuery::default(),
             min_trust: TrustLevel::DEFAULT_MINIMUM,
             signers: None,
+            signer_policy: SignerPolicy::default(),
             overwrite: false,
         }
     }
@@ -111,6 +119,7 @@ pub type EventCallback = Arc<dyn Fn(Event<'_>) + Send + Sync>;
 #[derive(Clone, Debug)]
 pub struct Resolver {
     sources: Vec<Source>,
+    signers: Option<Arc<dyn SignerLookup>>,
 }
 
 /// Why a store didn't deliver.
@@ -128,10 +137,13 @@ impl From<Error> for Failure {
             | Error::ArchNotAvailable { .. }
             | Error::RegionNotAvailable { .. } => Some(Outcome::Unavailable),
             Error::Unsupported(_) => Some(Outcome::Unsupported),
-            Error::Untrusted { .. } => Some(Outcome::Untrusted),
+            Error::Untrusted { .. } | Error::SignerUnknown { reason: None, .. } => {
+                Some(Outcome::Untrusted)
+            }
             Error::RateLimited { .. }
             | Error::BlockedByAntiBot
             | Error::Http { .. }
+            | Error::SignerUnknown { .. }
             | Error::Parse(_) => Some(Outcome::Failed),
             Error::ChecksumMismatch { .. }
             | Error::SizeMismatch { .. }
@@ -168,7 +180,18 @@ impl Resolver {
         if sources.is_empty() {
             return Err(Error::InvalidConfig("there is no store to ask".into()));
         }
-        Ok(Self { sources })
+        Ok(Self {
+            sources,
+            signers: None,
+        })
+    }
+
+    /// Compares the signers of packages with what this lookup says, unless it is `None`.
+    /// [`signers::open`](crate::signers::open) has the one that the configuration asks for.
+    #[must_use]
+    pub fn with_signer_lookup(mut self, signers: Option<Arc<dyn SignerLookup>>) -> Self {
+        self.signers = signers;
+        self
     }
 
     /// Downloads a release from the first store that has it.
@@ -192,6 +215,11 @@ impl Resolver {
     ///   the word of the store is enough. Both are logged as warnings.
     /// - The APKs are one base APK and its splits, with the same `versionCode` and signers.
     /// - The native code of all APKs together runs on one of the requested ABIs.
+    /// - Without a [`SignerPin`], the signer is one that Google Play shows, if the resolver has a
+    ///   [lookup](Self::with_signer_lookup). [`SignerPolicy`] says what happens if Google Play shows none.
+    ///   This check is left out if the store
+    ///   [vouches for the signer](crate::store::StoreCapabilities::vouches_for_signer). The lookup starts when
+    ///   a store has the release, and runs while the files are downloaded.
     ///
     /// If one variant doesn't pass, none of the release is used.
     ///
@@ -225,10 +253,12 @@ impl Resolver {
         on_event: Option<&EventCallback>,
     ) -> Result<DownloadReport, ResolverError> {
         check_query(&request.query)?;
+        let mut signers = KnownSigners::new(request, self.signers.as_ref());
         let mut files = Files::default();
         let mut passed_over = Vec::new();
         for source in &self.sources {
-            let result = deliver(source, request, destination, on_event, &mut files).await;
+            let target = (destination, on_event);
+            let result = deliver(source, request, target, &mut files, &mut signers).await;
             let failure = match result {
                 Ok(report) => {
                     return Ok(DownloadReport {
@@ -373,17 +403,19 @@ fn pass_over(source: String, app_id: &PackageId, outcome: Outcome, error: Error)
 async fn deliver(
     source: &Source,
     request: &PackageRequest,
-    destination: &Destination<'_>,
-    on_event: Option<&EventCallback>,
+    (destination, on_event): (&Destination<'_>, Option<&EventCallback>),
     files: &mut Files,
+    signers: &mut KnownSigners<'_>,
 ) -> Result<DownloadReport, Failure> {
     let store = source.store();
-    check_trust(store.capabilities().max_trust_level, request.min_trust)?;
+    let capabilities = store.capabilities();
+    check_trust(capabilities.max_trust_level, request.min_trust)?;
     if let Some(on_event) = on_event {
         on_event(Event::Source(store.id()));
     }
     let release = store.resolve(&request.package_id, &request.query).await?;
     check_trust(release.trust_level, request.min_trust)?;
+    signers.prepare(capabilities).await?;
 
     for download in downloads(request, &release, destination)? {
         files.open(download).await?;
@@ -436,6 +468,7 @@ async fn deliver(
             files: reported,
         });
     }
+    let signer_check = signers.check(capabilities, &variants).await?;
     files.publish()?;
     files.clean_up().await;
     Ok(DownloadReport {
@@ -443,6 +476,7 @@ async fn deliver(
         package_id: request.package_id.clone(),
         version_name: release.version_name,
         trust_level: release.trust_level,
+        signer_check,
         variants,
         passed_over: Vec::new(),
     })

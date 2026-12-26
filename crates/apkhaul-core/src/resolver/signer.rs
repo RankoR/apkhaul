@@ -61,7 +61,7 @@ impl SignerPin {
     }
 }
 
-fn names<'a>(certificates: impl IntoIterator<Item = &'a Checksum>) -> String {
+pub(super) fn names<'a>(certificates: impl IntoIterator<Item = &'a Checksum>) -> String {
     let mut names: Vec<_> = certificates.into_iter().map(Checksum::to_string).collect();
     names.sort();
     names.join(" and ")

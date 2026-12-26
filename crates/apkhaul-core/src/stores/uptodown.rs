@@ -216,6 +216,7 @@ impl Store for Uptodown {
             list_versions: true,
             version_name: true,
             version_code: true,
+            vouches_for_signer: false,
         }
     }
 

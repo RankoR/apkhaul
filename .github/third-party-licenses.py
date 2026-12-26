@@ -14,10 +14,18 @@ from pathlib import Path
 
 LICENSE = re.compile(r"(licen[sc]e|copying|copyright|notice|unlicense)", re.IGNORECASE)
 
+# Crates that were published without their license, and the crate from the same repository that has it.
+LICENSE_IS_IN = {"alloc-stdlib": "alloc-no-stdlib"}
+
 
 def cargo(*args):
     command = ["cargo", *args, "--locked"]
     return subprocess.run(command, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
+
+
+def license_files(package):
+    directory = Path(package["manifest_path"]).parent
+    return [file for file in directory.iterdir() if LICENSE.match(file.name) and file.is_file()]
 
 
 def main(target):
@@ -30,14 +38,19 @@ def main(target):
         f"--target={target}",
     )
     linked = {tuple(line.split()[:2]) for line in tree.splitlines()}
+    packages = json.loads(cargo("metadata", "--format-version=1"))["packages"]
     crates = defaultdict(list)
-    for package in json.loads(cargo("metadata", "--format-version=1"))["packages"]:
+    for package in packages:
         name, version = package["name"], package["version"]
         is_ours = package["source"] is None
         if is_ours or (name, f"v{version}") not in linked:
             continue
-        directory = Path(package["manifest_path"]).parent
-        files = [file for file in directory.iterdir() if LICENSE.match(file.name) and file.is_file()]
+        files = license_files(package)
+        if not files:
+            for other in packages:
+                is_related = other["repository"] == package["repository"]
+                if is_related and other["name"] == LICENSE_IS_IN.get(name):
+                    files += license_files(other)
         if not files:
             sys.exit(f"{name} {version} has no license file")
         for file in files:

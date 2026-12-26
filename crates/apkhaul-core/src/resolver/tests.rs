@@ -1,5 +1,6 @@
 mod checks;
 mod files;
+mod known_signer;
 mod search;
 mod signer;
 mod versions;
@@ -18,6 +19,7 @@ use crate::model::{
     ResolvedRelease, TrustLevel, VersionInfo,
 };
 use crate::registry::Source;
+use crate::signers::SignerLookup;
 use crate::store::{Store, StoreCapabilities};
 use crate::tests::apk::Apk;
 use crate::tests::server::{Reply, Request, Server, client, config};
@@ -29,6 +31,7 @@ type Answer<T> = Box<dyn Fn(&ResolveQuery) -> Result<T> + Send + Sync>;
 struct Stub {
     id: &'static str,
     max_trust_level: TrustLevel,
+    vouches_for_signer: bool,
     release: Answer<ResolvedRelease>,
     asked: Arc<Mutex<Vec<&'static str>>>,
 }
@@ -45,6 +48,7 @@ impl Store for Stub {
             list_versions: false,
             version_name: true,
             version_code: true,
+            vouches_for_signer: self.vouches_for_signer,
         }
     }
 
@@ -79,6 +83,7 @@ struct Setup {
     server: Server,
     replies: Replies,
     sources: Vec<Source>,
+    signers: Option<Arc<dyn SignerLookup>>,
     asked: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -103,6 +108,7 @@ impl Setup {
             server,
             replies,
             sources: Vec::new(),
+            signers: None,
             asked: Arc::default(),
         }
     }
@@ -158,12 +164,16 @@ impl Setup {
         max_trust_level: TrustLevel,
         release: impl Fn(&ResolveQuery) -> Result<ResolvedRelease> + Send + Sync + 'static,
     ) {
-        let store = Stub {
+        self.add(Stub {
             id,
             max_trust_level,
+            vouches_for_signer: false,
             release: Box::new(release),
             asked: Arc::clone(&self.asked),
-        };
+        });
+    }
+
+    fn add(&mut self, store: Stub) {
         let client = client(&config(""));
         self.sources.push(Source::new(Arc::new(store), client));
     }
@@ -185,7 +195,8 @@ impl Setup {
     }
 
     fn resolver(&self) -> Resolver {
-        Resolver::new(self.sources.clone()).unwrap()
+        let resolver = Resolver::new(self.sources.clone()).unwrap();
+        resolver.with_signer_lookup(self.signers.clone())
     }
 
     /// Downloads to `<source>/<name>`.

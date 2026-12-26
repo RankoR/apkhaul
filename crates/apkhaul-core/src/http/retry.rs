@@ -65,7 +65,7 @@ impl Failure {
         )
     }
 
-    pub(super) fn retry_after(self, retry_after: Option<Duration>) -> Self {
+    pub(crate) fn retry_after(self, retry_after: Option<Duration>) -> Self {
         Self {
             retry_after,
             ..self

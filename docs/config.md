@@ -40,7 +40,8 @@ A misspelled option, store, or `APKHAUL_` variable is an error. If it were ignor
 | `network.proxy` | `APKHAUL_PROXY` | the system proxy | [Proxy](#proxies) for all requests |
 | `network.connect_timeout_secs` | `APKHAUL_CONNECT_TIMEOUT_SECS` | 10 | Time limit for a connection to be established |
 | `network.read_timeout_secs` | `APKHAUL_READ_TIMEOUT_SECS` | 30 | Longest pause while a response is received |
-| `network.user_agent` | `APKHAUL_USER_AGENT` | `apkhaul/<version>` | `User-Agent` header. Google Play gets that of the device instead |
+| `network.user_agent` | `APKHAUL_USER_AGENT` | `apkhaul/<version>` | `User-Agent` header. Google Play gets that of the device instead, or that of `playhound` if it is asked for a signer |
+| `signers.google_play` | `APKHAUL_SIGNERS_GOOGLE_PLAY` | `true` | Ask Google Play [who signs an app](stores.md#signers) that another store delivers. The proxy and the interval are those of the store `google-play` |
 | `stores.<id>.proxy` | | `network.proxy` | Proxy for one store |
 | `stores.<id>.max_concurrent_requests` | | 4 | How many requests and downloads may run at the same time |
 | `stores.<id>.min_request_interval_ms` | | no pause | Shortest pause between the starts of two requests |
@@ -171,14 +172,24 @@ apkhaul download --batch packages.toml --format json |
 - `status`: `ok`, `failed`, or `not_tried` if an error ended the run before.
 - `cause`, if it failed: `not_found`, `rejected` by a check, `unsupported` by all stores, `failed` because at least one store had an error, or `stopped` by an `error` that another store can't make up for, such as an existing file.
 - `passed_over`: the stores that couldn't deliver, each with its `source`, an `outcome`, and an `error`.
-- After a download, `package_id` is the requested one, `version_name` is what the store says, and `source` and `trust_level` say where the files are from. `variants` are the builds, only one without `--all-variants`. Each has a `package`, which is what the APKs say, and `files` with `path`, `kind`, `size`, and `sha256`.
+- After a download, `package_id` is the requested one, `version_name` is what the store says, and `source` and `trust_level` say where the files are from. `signer_check` says whether something confirms the signer. `variants` are the builds, only one without `--all-variants`. Each has a `package`, which is what the APKs say, and `files` with `path`, `kind`, `size`, and `sha256`.
 - After `versions`, `versions` has a `source`, `version_name`, `version_code`, `abis`, and `trust_level` for each one.
+
+The `status` of a `signer_check` is one of these:
+
+- `expected`: it is the one that the command line or the list of packages named.
+- `vouched`: the store vouches for it.
+- `match`: Google Play shows the same one.
+- `mismatch`: Google Play shows the ones in `known` instead, and `--ignore-signer-mismatch` was given.
+- `not_listed`: Google Play doesn't have the app.
+- `lookup_failed`: Google Play couldn't be asked, or its answer couldn't be read. It has an `error`.
+- `off`: `signers.google_play` is `false`.
 
 The `signature` of a file says what the signature of the APKs covers: `file`, `apks_inside` for an XAPK, or `nothing`.
 
-The `outcome` of a store is `unavailable`, `unsupported`, `untrusted`, `failed`, or `rejected`. An `error` has a `message` for people and a `kind` for programs, such as `not_found`, `blocked_by_anti_bot`, `rate_limited`, `checksum_mismatch`, `signature_mismatch`, or `already_exists`.
+The `outcome` of a store is `unavailable`, `unsupported`, `untrusted`, `failed`, or `rejected`. An `error` has a `message` for people and a `kind` for programs, such as `not_found`, `blocked_by_anti_bot`, `rate_limited`, `checksum_mismatch`, `signature_mismatch`, `signer_unknown`, or `already_exists`.
 
-`verify` prints what the file says about itself, its signers, and its SHA-256. `sources` has a list `sources`. In it, an F-Droid repository has a `repository` with its `server`, `mirrors`, and `fingerprint`. Of the addresses, only the servers are shown, because the rest can be secret. A command that fails without a result prints `{"error": {"kind": "...", "message": "..."}}`.
+`verify` prints what the file says about itself, its signers, and its SHA-256. `sources` has a list `sources`. In it, `vouches_for_signer` says that the packages of a store aren't compared with Google Play, and an F-Droid repository has a `repository` with its `server`, `mirrors`, and `fingerprint`. Of the addresses, only the servers are shown, because the rest can be secret. A command that fails without a result prints `{"error": {"kind": "...", "message": "..."}}`.
 
 ## Exit codes
 

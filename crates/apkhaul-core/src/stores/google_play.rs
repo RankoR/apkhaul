@@ -198,6 +198,7 @@ impl Store for GooglePlay {
             list_versions: false,
             version_name: false,
             version_code: true,
+            vouches_for_signer: true,
         }
     }
 

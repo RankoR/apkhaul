@@ -41,6 +41,7 @@ impl Store for Lister {
             list_versions: true,
             version_name: false,
             version_code: false,
+            vouches_for_signer: false,
         }
     }
 
