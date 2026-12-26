@@ -34,6 +34,9 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+# With these features, reqwest unpacks responses by itself unless it is told not to. The tests have to
+# notice that.
+reqwest = { workspace = true, features = ["brotli", "deflate", "gzip", "zstd"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 
 [lints]

@@ -111,8 +111,8 @@ impl GooglePlaySearch {
     /// # Errors
     ///
     /// [`Error::Parse`] if the query is malformed or the answer can't be read, [`Error::RateLimited`] if
-    /// Google refuses more requests or wants a CAPTCHA to be solved, and [`Error::Http`] if a request
-    /// failed. No result isn't an error.
+    /// Google refuses more requests for now, [`Error::BlockedByAntiBot`] if it wants a CAPTCHA to be
+    /// solved, and [`Error::Http`] if a request failed. No result isn't an error.
     pub async fn search(&self, query: &AppQuery) -> Result<Vec<FoundApp>> {
         self.search_with(query, |request| self.client.search(request))
             .await

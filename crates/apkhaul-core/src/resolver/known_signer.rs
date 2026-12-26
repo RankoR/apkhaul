@@ -236,7 +236,12 @@ impl<'a> KnownSigners<'a> {
                 let reason = "the local list doesn't have it, and asking Google Play is turned off";
                 Err(self.unknown(Some(reason.into())))
             }
-            (Err(error), _) => Err(self.unknown(Some(describe(error)))),
+            // The error alone would sound as if the store that has the package had failed.
+            (Err(error), SignerSource::GooglePlay) => Err(self.unknown(Some(format!(
+                "the lookup on Google Play failed: {}",
+                describe(error)
+            )))),
+            (Err(error), SignerSource::LocalList) => Err(self.unknown(Some(describe(error)))),
         }
     }
 }

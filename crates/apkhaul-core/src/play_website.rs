@@ -63,6 +63,7 @@ pub(crate) fn failure(error: playhound::Error) -> Failure {
         playhound::Error::RateLimited { retry_after } => {
             Failure::new(Error::RateLimited { retry_after }, true).retry_after(retry_after)
         }
+        playhound::Error::Blocked => Error::BlockedByAntiBot.into(),
         playhound::Error::HttpStatus { status } => {
             let error = Error::Http {
                 status: Some(status),

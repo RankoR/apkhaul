@@ -183,6 +183,11 @@ async fn request_is_not_repeated_in_vain() {
             "retry after 600 s",
         ),
         (
+            playhound::Error::Blocked,
+            "blocked_by_anti_bot",
+            "blocked by the anti-bot protection",
+        ),
+        (
             playhound::Error::HttpStatus { status: 400 },
             "http",
             "Google Play answered 400",

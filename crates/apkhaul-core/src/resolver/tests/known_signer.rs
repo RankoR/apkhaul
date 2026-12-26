@@ -311,14 +311,16 @@ async fn required_signer_that_is_unknown_prevents_the_download() {
     );
     assert_eq!(play.lookups(), 1);
 
-    answers(&mut setup, || Err(Error::RateLimited { retry_after: None }));
+    answers(&mut setup, || Err(Error::BlockedByAntiBot));
     let error = setup.download(&request).await.unwrap_err();
     assert!(matches!(error.cause, Cause::Failed), "{error:?}");
     let first = &error.passed_over[0];
     assert_eq!(first.outcome, Outcome::Failed);
+    // It must not sound as if the store that has the package was the one that blocks.
     assert_eq!(
         first.error.to_string(),
-        "it isn't known who signs org.example.app: rate limited"
+        "it isn't known who signs org.example.app: the lookup on Google Play failed: \
+         blocked by the anti-bot protection of the store"
     );
 
     assert!(setup.server.requests().is_empty(), "nothing is downloaded");

@@ -219,5 +219,5 @@ apkhaul search deutsche bahn --region DE --locale de --format json |
 - An existing file counts as a failure, so a list that is downloaded again ends with 1 or 2.
 - If the configuration or an account turns out to be wrong during a `download`, the code is 1, even if some packages succeeded. For `versions`, that is only the failure of one store.
 - `versions` succeeds if at least one store lists a version that matches. If none does, the code is 3, or 1 if a store failed or if none of the stores can list versions.
-- `search` returns 3 if Google Play has no free app for the name, and 1 if it couldn't be asked or refused to answer, for example with the `kind` `rate_limited`. It never returns 2.
+- `search` returns 3 if Google Play has no free app for the name, and 1 if it couldn't be asked or refused to answer, for example with the `kind` `rate_limited` or `blocked_by_anti_bot`. It never returns 2.
 - `verify` returns 3 if the signature is invalid, the signer is another one, or the file isn't a package, and 1 if the file can't be read or isn't a regular file.
