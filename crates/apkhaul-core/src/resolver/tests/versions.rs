@@ -153,20 +153,38 @@ async fn error_of_a_store_does_not_hide_the_versions_of_others() {
 }
 
 #[tokio::test]
-async fn empty_list_is_an_answer() {
-    let query = ResolveQuery::default();
+async fn empty_list_means_that_nothing_matches() {
+    let empty: (_, Versions) = ("empty", |_| Ok(Vec::new()));
+    let good: (_, Versions) = ("good", |_| Ok(vec![version(1)]));
+    let broken: (_, Versions) = ("broken", |_| Err(http_error()));
+    let version = ResolveQuery {
+        version: VersionQuery::VersionCode(9),
+        abis: vec![Abi::X86],
+        ..ResolveQuery::default()
+    };
+    let abi = ResolveQuery {
+        version: VersionQuery::Latest,
+        ..version.clone()
+    };
 
-    let report = list(
-        &[
-            ("empty", |_| Ok(Vec::new())),
-            ("none", |_| Err(not_found())),
-        ],
-        &query,
-    );
-
-    let report = report.await.unwrap();
-    assert!(report.versions.is_empty());
-    assert_eq!(report.passed_over.len(), 1);
+    let report = list(&[empty, good], &version).await.unwrap();
+    assert_eq!(report.versions.len(), 1);
+    assert_eq!(report.passed_over[0].source, "empty");
+    for (query, kind) in [
+        (&version, "version_not_found"),
+        (&abi, "arch_not_available"),
+        (&ResolveQuery::default(), "version_not_found"),
+    ] {
+        let failure = list(&[empty, empty], query).await.unwrap_err();
+        assert!(matches!(failure.cause, Cause::NotFound), "{failure:?}");
+        let [first, _] = &failure.passed_over[..] else {
+            panic!("{failure:?}");
+        };
+        assert_eq!(first.outcome, Outcome::Unavailable);
+        assert_eq!(first.error.kind(), kind);
+    }
+    let failure = list(&[empty, broken], &version).await.unwrap_err();
+    assert!(matches!(failure.cause, Cause::Failed), "{failure:?}");
 }
 
 #[tokio::test]
