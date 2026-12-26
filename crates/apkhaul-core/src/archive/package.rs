@@ -54,7 +54,21 @@ pub struct PackageInfo {
 /// - [`Error::Io`] if the file can't be read
 pub async fn inspect(path: impl Into<PathBuf>) -> Result<PackageInfo> {
     let path = path.into();
-    inspect_section(None, move || Section::open(&path)).await
+    blocking(move || inspect_file(Section::open(&path)?, None)).await
+}
+
+/// Does the same as [`inspect`] and also computes SHA-256 of the file.
+///
+/// The file is opened only once. Even if another one takes its place in the meantime, the checksum
+/// belongs to the file with the verified signature. This doesn't help against a program that writes to
+/// the file itself.
+///
+/// # Errors
+///
+/// Those of [`inspect`].
+pub async fn inspect_and_hash(path: impl Into<PathBuf>) -> Result<(PackageInfo, Checksum)> {
+    let path = path.into();
+    blocking(move || inspect_and_hash_file(Section::open(&path)?)).await
 }
 
 /// Does what [`inspect`] does with a file that is already open. It must also be an XAPK if this is its
@@ -64,18 +78,22 @@ pub(crate) async fn inspect_open(
     path: PathBuf,
     kind: ArtifactKind,
 ) -> Result<PackageInfo> {
-    inspect_section(Some(kind), move || Section::of_file(file, &path)).await
+    blocking(move || inspect_file(Section::of_file(file, &path)?, Some(kind))).await
 }
 
-async fn inspect_section(
-    kind: Option<ArtifactKind>,
-    open: impl FnOnce() -> Result<Section> + Send + 'static,
-) -> Result<PackageInfo> {
-    let inspection = tokio::task::spawn_blocking(move || inspect_file(open()?, kind));
+async fn blocking<T: Send + 'static>(
+    inspect: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let inspection = tokio::task::spawn_blocking(inspect);
     inspection.await.map_err(|error| Error::Io {
         context: "the inspection was aborted".into(),
         source: error.into(),
     })?
+}
+
+pub(super) fn inspect_and_hash_file(file: Section) -> Result<(PackageInfo, Checksum)> {
+    let package = inspect_file(file.clone(), None)?;
+    Ok((package, file.sha256()?))
 }
 
 fn inspect_file(file: Section, kind: Option<ArtifactKind>) -> Result<PackageInfo> {

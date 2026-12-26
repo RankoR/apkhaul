@@ -1,6 +1,6 @@
 use super::{app, file_with, signed};
-use crate::archive::{PackageInfo, inspect};
-use crate::model::Abi;
+use crate::archive::{PackageInfo, inspect, inspect_and_hash};
+use crate::model::{Abi, Checksum};
 use crate::tests::apk::{
     Apk, P256, P384, PROOF_OF_ROTATION, RSA, SchemeSigner, V2, V3, manifest, proof_of_rotation,
     sign,
@@ -272,4 +272,52 @@ async fn missing_file_is_an_io_error() {
     let result = inspect("/nonexistent/app.apk").await;
 
     assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
+}
+
+#[tokio::test]
+async fn only_a_regular_file_is_opened() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let result = inspect(dir.path()).await;
+
+    let Err(Error::Io { source, .. }) = result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(source.to_string(), "it isn't a regular file");
+}
+
+fn sha256(content: &[u8]) -> Checksum {
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, content);
+    Checksum::Sha256(digest.as_ref().try_into().unwrap())
+}
+
+#[tokio::test]
+async fn whole_file_is_hashed() {
+    // It has more than one block.
+    let apk = signed(&app(None).stored("large", vec![1; 3 << 20]));
+
+    let (package, hash) = inspect_and_hash(file_with(&apk).path()).await.unwrap();
+
+    assert_eq!(package.package_id.as_str(), "org.example.app");
+    assert_eq!(hash, sha256(&apk));
+    let unsigned = file_with(&app(None).build());
+    let result = inspect_and_hash(unsigned.path()).await;
+    assert!(matches!(result, Err(Error::SignatureMismatch(_))));
+}
+
+/// On Windows, replacing an open file can fail.
+#[cfg(unix)]
+#[test]
+fn checksum_belongs_to_the_inspected_file() {
+    use crate::archive::file::Section;
+    use crate::archive::package::inspect_and_hash_file;
+
+    let apk = signed(&app(None));
+    let file = file_with(&apk);
+    let section = Section::open(file.path()).unwrap();
+    std::fs::rename(file_with(b"another file").path(), file.path()).unwrap();
+
+    let (_, hash) = inspect_and_hash_file(section).unwrap();
+
+    assert_eq!(hash, sha256(&apk));
 }
