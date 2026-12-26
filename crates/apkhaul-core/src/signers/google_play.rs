@@ -5,27 +5,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use playhound::{AppDetails, AppRequest, Client, ErrorKind, Locale, Proxy};
+use playhound::{AppDetails, AppRequest, Client, ErrorKind, Locale};
 
 use super::SignerLookup;
-use crate::config::{Config, GOOGLE_PLAY};
+use crate::config::Config;
 use crate::http::{Failure, Pace, Retries, RetryPolicy};
 use crate::model::{Checksum, ChecksumAlgorithm, PackageId};
+use crate::play_website::{RETRY, client, failure, interval, time_limit, unusable};
 use crate::{Error, Result};
 
 /// Countries to ask, one after another. No country has all apps. Of 103 popular ones that the first
 /// country didn't have, the others had 101.
 const COUNTRIES: [&str; 3] = ["us", "de", "in"];
-
-/// Longest answer. One about an app is far shorter.
-const MAX_LEN: usize = 4 * 1024 * 1024;
-
-/// Somebody waits for the package, so a server that wants a longer pause counts as one that fails.
-const RETRY: RetryPolicy = RetryPolicy {
-    max_retries: 2,
-    base_delay: Duration::from_millis(500),
-    max_delay: Duration::from_secs(5),
-};
 
 /// Limit of a lookup if the last one took longer to fail. Where Google is blocked, every package of a list
 /// would wait for the whole limit otherwise. Normally, an answer comes within a second.
@@ -67,33 +58,18 @@ impl GooglePlaySigners {
     }
 
     fn build(config: &Config, retry: RetryPolicy) -> Result<Self> {
-        let store = config.store(GOOGLE_PLAY);
-        let connect_timeout = Duration::from_secs(config.network.connect_timeout_secs.get());
-        let read_timeout = Duration::from_secs(config.network.read_timeout_secs.get());
-        let limit = connect_timeout.saturating_add(read_timeout);
-        let mut client = Client::builder()
-            .connect_timeout(connect_timeout)
-            .request_timeout(limit)
-            .max_response_bytes(MAX_LEN);
-        let interval = store.min_request_interval_ms;
-        let interval = interval.map(|it| Duration::from_millis(it.get().into()));
-        if let Some(interval) = interval {
-            // For the website, which the client asks by itself if Google refuses to list the details.
-            client = client.request_interval(interval);
-        }
-        if let Some(proxy) = &store.proxy {
-            client = client.proxy(Proxy::all(proxy.expose()).map_err(unusable)?);
-        }
         let countries = COUNTRIES.map(|country| Locale::new("en", country));
         Ok(Self {
-            client: client.build().map_err(unusable)?,
+            // It keeps the interval too, for the website, which it asks by itself if Google refuses to
+            // list the details.
+            client: client(config)?,
             countries: countries
                 .into_iter()
                 .collect::<playhound::Result<_>>()
                 .map_err(unusable)?,
             retry,
-            pace: interval.map(Pace::new),
-            limit,
+            pace: interval(config).map(Pace::new),
+            limit: time_limit(config),
             short_limit: SHORT_LIMIT,
             slow_failures: AtomicU32::new(0),
         })
@@ -203,34 +179,4 @@ fn refused_details() -> Failure {
         source: None,
     };
     Failure::new(error, true)
-}
-
-/// What an error of `playhound` means, and whether the same request can succeed later.
-fn failure(error: playhound::Error) -> Failure {
-    match error {
-        playhound::Error::RateLimited { retry_after } => {
-            Failure::new(Error::RateLimited { retry_after }, true).retry_after(retry_after)
-        }
-        playhound::Error::HttpStatus { status } => {
-            let error = Error::Http {
-                status: Some(status),
-                message: format!("Google Play answered {status}"),
-                source: None,
-            };
-            Failure::new(error, status >= 500)
-        }
-        playhound::Error::Transport { .. } => {
-            let error = Error::Http {
-                status: None,
-                message: "the request to Google Play failed".into(),
-                source: Some(error.into()),
-            };
-            Failure::new(error, true)
-        }
-        error => Error::Parse(format!("can't read the answer of Google Play: {error}")).into(),
-    }
-}
-
-fn unusable(error: playhound::Error) -> Error {
-    Error::InvalidConfig(format!("can't set up the client for Google Play: {error}"))
 }
