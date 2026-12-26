@@ -290,6 +290,8 @@ pub enum SignersCommand {
     /// The list has the signers that Google Play has shown for about 600,000 apps. With it, `apkhaul
     /// download` asks Google Play only about apps that aren't in the list or have another signer there.
     /// It has about 30 MB and comes from <https://github.com/RankoR/android-app-signers>.
+    ///
+    /// Once there is a list, `apkhaul download` does the same once a week.
     Update,
 }
 

@@ -77,6 +77,8 @@ The list is the file `apkhaul/signers.bin` in `%APPDATA%` on Windows, and in `$X
 
 A new list is published each week. `apkhaul signers update` asks GitHub for the beginning of the newest one, and downloads it only if it is newer than yours. It has to be signed with the key that is built into apkhaul, and an older one is refused. The request says nothing about your apps. It uses the shared [proxy and timeouts](config.md#options).
 
+If you have a list, `apkhaul download` does the same once a week while it downloads your packages, and uses the new list from the next run on. If you use apkhaul often, your list is therefore at most about two weeks old, unless no new one was published. `apkhaul signers update` says when it was built. If the update fails or isn't complete 30 seconds after your packages, a warning says why, and the old list stays in use. A run on another day tries it again and continues the download. [`signers.auto_update`](config.md#options) turns this off. The time of the last check is kept as the modification time of the file, so if apkhaul may not write to it, every run looks for a new list.
+
 ### Expected signer
 
 An expected signer replaces the lookup, and so does `expected_signer` in a [list of packages](config.md#lists-of-packages).

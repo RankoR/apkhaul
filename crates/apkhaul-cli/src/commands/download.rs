@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use apkhaul_core::Error;
-use apkhaul_core::config::Config;
+use apkhaul_core::config::{Config, default_data_dir};
 use apkhaul_core::error::describe;
 use apkhaul_core::model::{DownloadArtifact, ReleaseVariant, ResolveQuery, ResolvedRelease};
 use apkhaul_core::resolver::{
@@ -16,7 +16,7 @@ use apkhaul_core::signers::{self, SignerSource};
 
 use super::packages::{Report, for_each, with_stores};
 use super::shown_abis;
-use super::signers::local_list;
+use super::signers::{WeeklyUpdate, local_list};
 use crate::args::DownloadArgs;
 use crate::output::{Exit, Failure, Output, Text};
 
@@ -36,9 +36,10 @@ pub async fn download(
         let resolver = resolver.with_signer_lookups(known_signers.clone());
         (package, resolver)
     });
+    let list_update = WeeklyUpdate::start(config, default_data_dir()).await?;
     // Replacing an existing file must not mean one that this run has just downloaded.
     let mut taken = HashSet::new();
-    for_each(
+    let result = for_each(
         packages.collect(),
         output,
         async |package, resolver, progress| {
@@ -74,7 +75,11 @@ pub async fn download(
             Ok(report)
         },
     )
-    .await
+    .await;
+    if let Some(update) = list_update {
+        update.finish(output).await;
+    }
+    result
 }
 
 /// Says which other files are in the directory of a package of several files, if there are any.

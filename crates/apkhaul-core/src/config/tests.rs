@@ -141,6 +141,25 @@ fn lookup_of_signers_can_be_turned_off_and_on_in_any_layer() {
 }
 
 #[test]
+fn weekly_update_can_be_turned_off_and_on_in_any_layer() {
+    const VARIABLE: &str = "APKHAUL_SIGNERS_AUTO_UPDATE";
+    let updates = |text: &str, vars: &[(&str, &str)], cli: Option<bool>| {
+        let mut layer = ConfigLayer::default();
+        layer.signers.auto_update = cli;
+        let signers = load(text, env(vars), layer).unwrap().signers;
+        assert!(signers.google_play);
+        signers.auto_update
+    };
+    let off = "[signers]\nauto_update = false";
+
+    assert!(updates("", &[], None));
+    assert!(!updates(off, &[], None));
+    assert!(updates(off, &[(VARIABLE, "true")], None));
+    assert!(!updates("", &[(VARIABLE, "false")], None));
+    assert!(updates(off, &[(VARIABLE, "false")], Some(true)));
+}
+
+#[test]
 fn store_options_are_merged_by_store() {
     let lower = "
         [network]
@@ -408,6 +427,7 @@ fn malformed_values_are_rejected_without_repeating_secrets() {
         ("APKHAUL_CONNECT_TIMEOUT_SECS", "0"),
         ("APKHAUL_READ_TIMEOUT_SECS", "soon"),
         ("APKHAUL_SIGNERS_GOOGLE_PLAY", "no"),
+        ("APKHAUL_SIGNERS_AUTO_UPDATE", "weekly"),
     ] {
         let vars = env(&[(name, value)]);
         let message = invalid_config(load("", vars, ConfigLayer::default()));

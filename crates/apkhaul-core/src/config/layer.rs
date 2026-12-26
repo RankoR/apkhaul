@@ -303,6 +303,9 @@ impl Environment {
                 "APKHAUL_SIGNERS_GOOGLE_PLAY" => {
                     env.layer.signers.google_play = Some(parse(&name, value)?);
                 }
+                "APKHAUL_SIGNERS_AUTO_UPDATE" => {
+                    env.layer.signers.auto_update = Some(parse(&name, value)?);
+                }
                 "GOOGLE_EMAIL" => google_play.email = Some(value.to_owned()),
                 "GOOGLE_AAS_TOKEN" => google_play.aas_token = Some(parse(&name, value)?),
                 "GOOGLE_AUTH_TOKEN" => google_play.auth_token = Some(parse(&name, value)?),

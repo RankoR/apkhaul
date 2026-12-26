@@ -1,5 +1,6 @@
+use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Serialize, Serializer};
 
@@ -22,6 +23,12 @@ const URL: &str =
 /// It isn't a store, so it has the options for all requests and no others.
 const ID: &str = "android-app-signers";
 
+/// As often as a new list is published.
+const CHECK_INTERVAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Where the list can't be reached, not every run should have to wait for that.
+const RETRY_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Downloads the local list of signers.
 #[derive(Debug)]
 pub struct ListUpdater {
@@ -29,6 +36,7 @@ pub struct ListUpdater {
     url: DownloadUrl,
     key: [u8; 32],
     dir: PathBuf,
+    auto_update: bool,
 }
 
 /// The local list after an update.
@@ -76,7 +84,31 @@ impl ListUpdater {
             url: DownloadUrl::parse(URL)?,
             key: PUBLIC_KEY,
             dir: data_dir.into(),
+            auto_update: config.signers.auto_update,
         })
+    }
+
+    /// Whether nobody has looked for a newer list for a week, so that it is time for
+    /// [`update`](Self::update). This makes no request.
+    ///
+    /// It never is without a local list, or if `signers.auto_update` is off. After a failure it still is,
+    /// unless it is [postponed](Self::postpone).
+    pub async fn is_due(&self) -> bool {
+        if !self.auto_update {
+            return false;
+        }
+        let file = tokio::fs::metadata(SignerList::path_in(&self.dir)).await;
+        match file.and_then(|file| file.modified()) {
+            // A time in the future is wrong, and could prevent the check for years.
+            Ok(checked) => !checked.elapsed().is_ok_and(|age| age < CHECK_INTERVAL),
+            Err(error) => error.kind() != io::ErrorKind::NotFound,
+        }
+    }
+
+    /// Makes the next update due in a day.
+    pub async fn postpone(&self) {
+        let checked = SystemTime::now() - (CHECK_INTERVAL - RETRY_INTERVAL);
+        set_checked(&SignerList::path_in(&self.dir), checked).await;
     }
 
     /// Downloads the newest list unless the local one is as new.
@@ -100,6 +132,7 @@ impl ListUpdater {
         if let Some(current) = &current
             && !is_newer(header.built, current)?
         {
+            set_checked(&path, SystemTime::now()).await;
             return Ok(ListUpdate::new(path, current, false));
         }
 
@@ -197,6 +230,18 @@ fn is_newer(built: SystemTime, current: &SignerList) -> Result<bool> {
         return Err(malformed("that is published is older than the local one"));
     }
     Ok(built > current.built())
+}
+
+/// Keeps the time of the last check as that of the file, which a download sets by itself.
+async fn set_checked(path: &Path, time: SystemTime) {
+    let file = tokio::fs::File::options().write(true).open(path).await;
+    let set = match file {
+        Ok(file) => file.into_std().await.set_modified(time),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = set {
+        tracing::debug!(%error, "can't keep the time of the last check for a newer list of signers");
+    }
 }
 
 async fn create_dir(dir: &Path) -> Result<()> {
