@@ -10,6 +10,7 @@ use serde_json::Value;
 
 #[path = "../../../apkhaul-core/src/tests/apk.rs"]
 pub mod apk;
+pub mod repo;
 #[cfg(unix)]
 pub mod terminal;
 #[path = "../../../apkhaul-core/src/tests/zip.rs"]

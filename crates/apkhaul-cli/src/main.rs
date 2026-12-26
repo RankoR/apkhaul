@@ -4,6 +4,7 @@ mod args;
 mod commands;
 mod logging;
 mod output;
+mod progress;
 
 use std::process::ExitCode;
 
@@ -28,10 +29,14 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<Exit, Failure> {
-    let format = cli.global.format;
+    let output = cli.global.output();
+    let format = output.format;
     // Also for a command that needs nothing from it, because a mistake in it should never go unnoticed.
-    let config = cli.global.config()?;
+    let config = cli.global.config(cli.command.sources())?;
     match cli.command {
+        Command::Download(args) => {
+            return commands::download::download(&config, &args, output).await;
+        }
         Command::Auth(AuthCommand::GooglePlay { email }) => {
             format.print(&commands::auth::google_play(&config, &email).await?)?;
         }

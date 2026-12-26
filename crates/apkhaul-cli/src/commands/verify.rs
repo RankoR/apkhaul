@@ -8,6 +8,7 @@ use apkhaul_core::model::Checksum;
 use apkhaul_core::resolver::SignerPin;
 use serde::Serialize;
 
+use super::shown_abis;
 use crate::output::{Failure, Text};
 
 /// What is known about a file with a valid signature.
@@ -40,8 +41,6 @@ pub async fn verify(file: &Path, signer: Option<&SignerPin>) -> Result<Verified,
 impl Text for Verified {
     fn lines(&self) -> Vec<String> {
         let package = &self.package;
-        let abis = Vec::from(package.abis.clone());
-        let abis: Vec<_> = abis.iter().map(|abi| abi.as_str()).collect();
         let mut lines = vec![
             format!("package:      {}", package.package_id),
             format!(
@@ -53,7 +52,8 @@ impl Text for Verified {
         if let Some(split) = &package.split {
             lines.push(format!("split:        {split}"));
         }
-        lines.push(format!("ABIs:         {}", abis.join(", ")));
+        let abis = shown_abis(package.abis.clone().into());
+        lines.push(format!("ABIs:         {abis}"));
         lines.extend(
             package
                 .signers

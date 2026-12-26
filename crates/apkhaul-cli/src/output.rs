@@ -8,6 +8,8 @@ use apkhaul_core::text::is_printable;
 use clap::ValueEnum;
 use serde::Serialize;
 
+use crate::progress::without_bar;
+
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +28,8 @@ pub enum Format {
 pub enum Exit {
     Success = 0,
     Fatal = 1,
+    /// Some packages succeeded.
+    Partial = 2,
     /// Nothing succeeded, but not because something was broken.
     Rejected = 3,
 }
@@ -33,6 +37,28 @@ pub enum Exit {
 impl From<Exit> for ExitCode {
     fn from(exit: Exit) -> Self {
         Self::from(exit as u8)
+    }
+}
+
+/// How a command shows its result.
+#[derive(Clone, Copy, Debug)]
+pub struct Output {
+    pub format: Format,
+    /// Show only what matters.
+    pub quiet: bool,
+}
+
+impl Output {
+    /// Writes a line to stderr that is good to know, but no more.
+    pub fn hint(self, label: &str, message: &str) {
+        if !self.quiet {
+            diagnose(label, message);
+        }
+    }
+
+    /// Whether a person is there who could want to see the progress.
+    pub fn has_progress(self) -> bool {
+        self.format == Format::Text && !self.quiet
     }
 }
 
@@ -97,13 +123,26 @@ pub trait Text {
 impl Format {
     /// Prints the result of a command. It is the only thing on stdout.
     pub fn print(self, result: &(impl Serialize + Text)) -> Result<(), Failure> {
-        let text = match self {
-            Self::Text => {
-                let lines = result.lines().into_iter();
-                Ok(lines.map(|line| printable(&line) + "\n").collect())
-            }
-            Self::Json => json(result),
-        };
+        self.print_text(result)?;
+        self.print_json(result)
+    }
+
+    /// Prints a part of the result, unless it has to be one document.
+    pub fn print_text(self, part: &impl Text) -> Result<(), Failure> {
+        if self != Self::Text {
+            return Ok(());
+        }
+        let lines = part.lines().into_iter();
+        let text: String = lines.map(|line| printable(&line) + "\n").collect();
+        write_stdout(&text).map_err(Failure::unwritable)
+    }
+
+    /// Prints the document for a result that was printed in parts otherwise.
+    pub fn print_json(self, result: &impl Serialize) -> Result<(), Failure> {
+        if self != Self::Json {
+            return Ok(());
+        }
+        let text = json(result);
         text.and_then(|text| write_stdout(&text))
             .map_err(Failure::unwritable)
     }
@@ -132,11 +171,11 @@ impl Format {
 pub fn diagnose(label: &str, message: &str) {
     let line = format!("{label}: {}\n", printable(message));
     // There is no other place to report it to.
-    let _ = io::stderr().write_all(line.as_bytes());
+    let _ = without_bar(|| io::stderr().write_all(line.as_bytes()));
 }
 
 fn write_stdout(text: &str) -> io::Result<()> {
-    unless_closed(io::stdout().write_all(text.as_bytes()))
+    without_bar(|| unless_closed(io::stdout().write_all(text.as_bytes())))
 }
 
 /// Completes writing to stdout. Whoever reads it may have seen enough and close it, which is not an
@@ -149,7 +188,7 @@ pub fn unless_closed(written: io::Result<()>) -> io::Result<()> {
 }
 
 /// Replaces what could drive the terminal or look like another line.
-fn printable(text: &str) -> String {
+pub fn printable(text: &str) -> String {
     text.replace(|char| !is_printable(char), "\u{fffd}")
 }
 

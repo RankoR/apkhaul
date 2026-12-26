@@ -3,20 +3,35 @@
 use std::path::PathBuf;
 
 use apkhaul_core::Error;
+use apkhaul_core::batch::PackageSpec;
 use apkhaul_core::config::{Config, ConfigLayer, InvalidProxyUrl, NetworkLayer};
 use apkhaul_core::error::describe;
+use apkhaul_core::model::{Abi, ResolveQuery};
 use apkhaul_core::registry::STORE_IDS;
 use apkhaul_core::resolver::SignerPin;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Parser, Subcommand};
 
-use crate::output::{Exit, Failure, Format, unless_closed};
+use crate::output::{Exit, Failure, Format, Output, unless_closed};
+
+mod download;
+#[cfg(test)]
+mod tests;
+
+pub use download::DownloadArgs;
+
+/// Name and help of arguments that name packages.
+const PACKAGE: &str = "PACKAGE[@VERSION]";
+const PACKAGE_HELP: &str = "\
+Packages, such as org.example.app, or with a version: org.example.app@1.2 (versionName) or \
+org.example.app@code:12 (versionCode)";
 
 const EXIT_CODES: &str = "\
 Exit codes:
   0  success
-  1  fatal, usage, or configuration error
-  3  failed verification";
+  1  fatal, usage, or configuration error, or everything failed and 3 doesn't fit
+  2  some packages succeeded, and others failed
+  3  nothing succeeded, because no store is known to have it or because a check refused it";
 
 /// Download free Android packages from multiple stores.
 #[derive(Parser)]
@@ -42,7 +57,7 @@ pub struct GlobalArgs {
     #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// Format of the result on stdout. Everything else goes to stderr
+    /// Format of the result on stdout; everything else goes to stderr
     #[arg(long, global = true, value_enum, default_value_t)]
     pub format: Format,
 
@@ -50,18 +65,32 @@ pub struct GlobalArgs {
     #[arg(long, short, global = true, action = ArgAction::Count)]
     pub verbose: u8,
 
+    /// Show no progress and no hints, but still all warnings and errors
+    #[arg(long, short, global = true)]
+    pub quiet: bool,
+
     // Not a `ProxyUrl`, because clap repeats a value that it can't parse, and this one can have a
     // password.
     /// Proxy for all requests (http, https, socks5, or socks5h)
     ///
     /// Other users of this computer can see a password in it. APKHAUL_PROXY and `proxy` in the table
-    /// [network] of the configuration file keep it from them.
+    /// `[network]` of the configuration file keep it from them.
     #[arg(long, global = true, value_name = "URL")]
     proxy: Option<String>,
 }
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Download packages from the first store that has them
+    ///
+    /// The stores are asked one after another. If one fails or delivers
+    /// something that a check refuses, the next one is asked. The files of a package get to their places
+    /// only after all of them have passed the checks: the size and the checksum that the store names,
+    /// and the signature, package ID, version, and ABIs of each APK.
+    ///
+    /// An interrupted download is continued by the next one.
+    Download(Box<DownloadArgs>),
+
     /// Get credentials for a store
     #[command(subcommand)]
     Auth(AuthCommand),
@@ -98,6 +127,10 @@ pub struct SignerArgs {
 }
 
 impl SignerArgs {
+    pub const fn is_given(&self) -> bool {
+        self.match_signer.is_some() || !self.expected_signer.is_empty()
+    }
+
     /// The required signer, if there is one.
     pub async fn pin(&self) -> Result<Option<SignerPin>, Failure> {
         if let Some(file) = &self.match_signer {
@@ -116,10 +149,73 @@ impl SignerArgs {
 }
 
 /// What is wrong with an argument, without the words for a configuration file or a response.
-fn reason(error: &Error) -> String {
+pub fn reason(error: &Error) -> String {
     match error {
         Error::InvalidConfig(why) | Error::Parse(why) => why.clone(),
         error => describe(error),
+    }
+}
+
+impl Command {
+    /// The stores that the command names.
+    pub fn sources(&self) -> &[String] {
+        match self {
+            Self::Download(args) => &args.search.sources,
+            Self::Auth(_) | Self::Verify { .. } => &[],
+        }
+    }
+}
+
+/// Which stores to ask, and for what device.
+#[derive(Args)]
+pub struct SearchArgs {
+    /// Stores to ask, in this order, with commas between them
+    #[arg(long, value_name = "ID", value_delimiter = ',')]
+    sources: Vec<String>,
+
+    /// Acceptable ABIs with commas between them, the preferred one first
+    ///
+    /// They have the names of Android: arm64-v8a, armeabi-v7a, armeabi, x86, x86_64, riscv64, mips, or
+    /// mips64. A build without native code always fits. Without this option, each store decides.
+    #[arg(long, value_name = "ABI", value_delimiter = ',')]
+    abi: Vec<Abi>,
+
+    /// API level of the device
+    #[arg(long, value_name = "LEVEL")]
+    target_sdk: Option<u32>,
+
+    /// Locale to ask the stores for, such as en-US
+    #[arg(long)]
+    locale: Option<String>,
+
+    /// Country to ask the stores for, such as US
+    #[arg(long)]
+    region: Option<String>,
+}
+
+impl SearchArgs {
+    /// What to look for if it is this package.
+    pub fn query(&self, package: &PackageSpec) -> ResolveQuery {
+        ResolveQuery {
+            version: package.version.clone(),
+            abis: package.abis.clone().unwrap_or_else(|| self.abi.clone()),
+            target_sdk: self.target_sdk,
+            all_variants: false,
+            locale: self.locale.clone(),
+            region: self.region.clone(),
+        }
+    }
+
+    /// Checks the options that a store would refuse.
+    pub fn validate(&self) -> Result<(), Failure> {
+        let query = ResolveQuery {
+            locale: self.locale.clone(),
+            region: self.region.clone(),
+            ..ResolveQuery::default()
+        };
+        query
+            .validate()
+            .map_err(|error| Failure::usage(reason(&error)))
     }
 }
 
@@ -133,7 +229,7 @@ pub enum AuthCommand {
     /// The command asks for it, or reads it from stdin if that isn't a terminal. The AAS token on
     /// stdout gives access to the account and stays valid, so keep it secret. For downloads, set
     /// GOOGLE_EMAIL and GOOGLE_AAS_TOKEN, or `email` and `aas_token` in the table
-    /// [stores.google-play] of the configuration file.
+    /// `[stores.google-play]` of the configuration file.
     #[command(verbatim_doc_comment)]
     GooglePlay {
         /// Email of the account
@@ -142,8 +238,17 @@ pub enum AuthCommand {
 }
 
 impl GlobalArgs {
-    /// The configuration with the options of the command line on top.
-    pub fn config(&self) -> Result<Config, Failure> {
+    /// How results are shown.
+    pub fn output(&self) -> Output {
+        Output {
+            format: self.format,
+            quiet: self.quiet,
+        }
+    }
+
+    /// The configuration with the options of the command line on top. `sources` replaces the stores to
+    /// ask unless it is empty.
+    pub fn config(&self, sources: &[String]) -> Result<Config, Failure> {
         let proxy = self.proxy.as_deref().map(str::parse).transpose();
         let proxy =
             proxy.map_err(|error: InvalidProxyUrl| Failure::usage(format!("--proxy: {error}")))?;
@@ -152,6 +257,7 @@ impl GlobalArgs {
             ..NetworkLayer::default()
         };
         let options = ConfigLayer {
+            sources: (!sources.is_empty()).then(|| sources.to_vec()),
             network,
             ..ConfigLayer::default()
         };

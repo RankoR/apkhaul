@@ -23,8 +23,9 @@ use crate::model::{
 use crate::registry::Source;
 use crate::{Error, Result};
 
-use files::{Files, path_key, same_path, used_paths};
+use files::{Files, same_path, used_paths};
 
+pub use files::path_key;
 pub use report::{
     Cause, DownloadReport, DownloadedArtifact, DownloadedVariant, ListedVersion, Outcome,
     PassedOver, ResolverError, SignatureCoverage, VersionReport,

@@ -1,0 +1,101 @@
+use std::path::Path;
+
+use apkhaul_core::archive::{Abis, PackageInfo};
+use apkhaul_core::model::{ArtifactKind, Checksum, TrustLevel};
+use apkhaul_core::resolver::{
+    DownloadReport, DownloadedArtifact, DownloadedVariant, SignatureCoverage,
+};
+
+use super::other_files;
+use crate::commands::packages::Report;
+use crate::output::Text;
+
+fn file(dir: &Path, name: &str) -> DownloadedArtifact {
+    let path = dir.join(name);
+    std::fs::write(&path, name).unwrap();
+    DownloadedArtifact {
+        path,
+        kind: ArtifactKind::Apk,
+        size: 1,
+        sha256: Checksum::Sha256([0; 32]),
+        signature: SignatureCoverage::File,
+        package: None,
+    }
+}
+
+fn report(version_name: &str, files: Vec<DownloadedArtifact>) -> DownloadReport {
+    let package = PackageInfo {
+        package_id: "org.example.app".parse().unwrap(),
+        version_code: 7,
+        version_name: Some(version_name.to_owned()),
+        split: None,
+        abis: Abis::default(),
+        signers: vec![Checksum::Sha256([0; 32])],
+        past_signers: Vec::new(),
+    };
+    DownloadReport {
+        source: "apkpure".to_owned(),
+        package_id: package.package_id.clone(),
+        version_name: None,
+        trust_level: TrustLevel::ThirdPartyUntrusted,
+        variants: vec![DownloadedVariant { package, files }],
+        passed_over: Vec::new(),
+    }
+}
+
+#[test]
+fn files_of_an_earlier_download_are_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = || ["base.apk", "split_config.en.apk"].map(|name| file(dir.path(), name));
+    assert!(report("1.2", files().into()).warnings().is_empty());
+
+    file(dir.path(), "split_config.fr.apk");
+    file(dir.path(), "split_config.de.apk");
+
+    let warnings = report("1.2", files().into()).warnings();
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0].ends_with(": split_config.de.apk, split_config.fr.apk"),
+        "{warnings:?}"
+    );
+    // The directory of a single file is a place for anything.
+    let [single, _] = files();
+    assert!(report("1.2", vec![single]).warnings().is_empty());
+    assert!(other_files(&dir.path().join("missing"), &files()).is_empty());
+}
+
+#[test]
+fn a_version_name_can_not_pretend_to_be_from_another_store() {
+    let lines = report("1.2 from f-droid (verified_official)", Vec::new()).lines();
+
+    assert_eq!(
+        lines[0],
+        "from apkpure (third_party_untrusted), version 1.2 from f-droid (verified_official)"
+    );
+}
+
+#[test]
+fn what_the_signature_does_not_cover_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        SignatureCoverage::File,
+        SignatureCoverage::ApksInside,
+        SignatureCoverage::Nothing,
+    ];
+    let files = files.map(|signature| DownloadedArtifact {
+        signature,
+        ..file(dir.path(), "file")
+    });
+
+    let lines = report("1.2", files.into()).lines();
+
+    let ends = [
+        "file",
+        "file (only the APKs in it are signed)",
+        "file (not signed)",
+    ];
+    assert_eq!(lines.len(), 2 + ends.len());
+    for (line, end) in lines[2..].iter().zip(ends) {
+        assert!(line.ends_with(end), "{lines:?}");
+    }
+}

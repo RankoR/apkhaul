@@ -307,12 +307,11 @@ fn query_is_checked_without_a_store() {
 
 #[test]
 fn trust_level_has_the_same_name_everywhere() {
-    for level in [
-        TrustLevel::ThirdPartyUntrusted,
-        TrustLevel::ThirdPartyTrusted,
-        TrustLevel::OfficialStore,
-        TrustLevel::VerifiedOfficial,
-    ] {
-        assert_eq!(serde_json::to_value(level).unwrap(), level.to_string());
+    for level in TrustLevel::ALL {
+        let name = level.to_string();
+        assert_eq!(serde_json::to_value(level).unwrap(), name);
+        assert_eq!(name.parse::<TrustLevel>().unwrap(), level);
     }
+    assert!("official".parse::<TrustLevel>().is_err());
+    assert!(TrustLevel::ALL.is_sorted());
 }
