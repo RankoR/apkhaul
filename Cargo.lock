@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "apkhaul"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "apkhaul-core",
  "aws-lc-rs",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "apkhaul-core"
-version = "0.1.0-rc.1"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
