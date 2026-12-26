@@ -1,8 +1,9 @@
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 use tempfile::TempDir;
@@ -15,6 +16,8 @@ use crate::model::{Checksum, DownloadUrl};
 use crate::signers::SignerList;
 use crate::tests::server::{Reply, Request, Server, client_with, config, part};
 use crate::tests::signer_list::{list, public_key, sign, unsigned};
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 const NO_RETRIES: RetryPolicy = RetryPolicy {
     max_retries: 0,
@@ -39,12 +42,17 @@ fn is_for_header(request: &Request) -> bool {
 
 /// Answers like the server of the releases.
 fn publish(content: &[u8], request: &Request) -> Reply {
+    publish_as("\"1\"", content, request)
+}
+
+/// It ignores `If-Range`, so only the `ETag` shows that this is another list than before.
+fn publish_as(etag: &str, content: &[u8], request: &Request) -> Reply {
     match request.header("range") {
         Some(_) if is_for_header(request) => part(content, request),
         Some(_) => Reply::rest_of(content, request.offset()),
         None => Reply::new(200, content),
     }
-    .with("etag", "\"1\"")
+    .with("etag", etag)
 }
 
 struct Setup {
@@ -62,6 +70,7 @@ impl Setup {
             url: DownloadUrl::parse(server.url("/signers.bin").as_str()).unwrap(),
             key: public_key(),
             dir: dir.path().join("data"),
+            auto_update: true,
         };
         Self {
             dir,
@@ -81,6 +90,15 @@ impl Setup {
     fn has(self, content: &[u8]) -> Self {
         fs::create_dir(self.data()).unwrap();
         fs::write(SignerList::path_in(self.data()), content).unwrap();
+        self
+    }
+
+    /// Pretends that the last check was at this time.
+    fn checked(self, time: SystemTime) -> Self {
+        let list = File::options()
+            .write(true)
+            .open(SignerList::path_in(self.data()));
+        list.unwrap().set_modified(time).unwrap();
         self
     }
 
@@ -334,6 +352,43 @@ async fn interrupted_update_leaves_the_old_list_and_is_continued() {
     assert_eq!(requests.last().unwrap().header("range"), Some("bytes=100-"));
 }
 
+/// The program updates the list with one retry while it does something else.
+#[tokio::test]
+async fn one_retry_is_enough_if_an_interrupted_update_can_not_be_continued() {
+    let newest = Arc::new(AtomicU64::new(6));
+    let mut setup = Setup::new({
+        let newest = Arc::clone(&newest);
+        move |request| {
+            let newest = newest.load(Ordering::Relaxed);
+            let reply = publish_as(&format!("\"{newest}\""), &list_from(newest), request);
+            match request.header("range") {
+                None if newest == 6 => reply.cut_to(100),
+                _ => reply,
+            }
+        }
+    })
+    .await
+    .has(&list_from(5));
+    setup.updater.update(None).await.unwrap_err();
+    assert_eq!(setup.found().0.len(), 3);
+    newest.store(7, Ordering::Relaxed);
+    setup.updater.client = client_with(
+        &config(""),
+        RetryPolicy {
+            max_retries: 1,
+            ..NO_RETRIES
+        },
+    );
+
+    assert!(setup.updater.update(None).await.unwrap().is_new);
+
+    assert_eq!(setup.found(), (vec!["signers.bin".into()], list_from(7)));
+    let requests = setup.server.requests();
+    let ranges: Vec<_> = requests.iter().map(|it| it.header("range")).collect();
+    let header = Some("bytes=0-31");
+    assert_eq!(ranges, [header, None, header, Some("bytes=100-"), None]);
+}
+
 #[tokio::test]
 async fn unusable_directory_is_an_error() {
     let setup = Setup::publishing(list_from(5)).await;
@@ -365,4 +420,77 @@ async fn configured_proxy_is_used() {
     for request in requests {
         assert_eq!(request.line, "GET http://list.example/signers.bin");
     }
+}
+
+#[tokio::test]
+async fn update_is_due_a_week_after_the_last_check() {
+    let now = SystemTime::now();
+    for (checked, is_due) in [
+        (now, false),
+        (now - 6 * DAY, false),
+        (now - 8 * DAY, true),
+        (now + DAY, true),
+    ] {
+        let setup = Setup::publishing(list_from(5)).await.has(&list_from(5));
+        let setup = setup.checked(checked);
+
+        assert_eq!(setup.updater.is_due().await, is_due, "{checked:?}");
+
+        assert!(setup.server.requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn update_is_not_due_after_one() {
+    for published in [5, 6] {
+        let setup = Setup::publishing(list_from(published)).await;
+        let setup = setup
+            .has(&list_from(5))
+            .checked(SystemTime::now() - 8 * DAY);
+
+        let update = setup.updater.update(None).await.unwrap();
+
+        assert_eq!(update.is_new, published == 6);
+        assert!(!setup.updater.is_due().await);
+    }
+}
+
+#[tokio::test]
+async fn failed_update_stays_due_until_it_is_postponed() {
+    let setup = Setup::new(|_| Reply::new(503, "")).await;
+    let setup = setup
+        .has(&list_from(5))
+        .checked(SystemTime::now() - 8 * DAY);
+
+    setup.refuse().await;
+    assert!(setup.updater.is_due().await);
+
+    setup.updater.postpone().await;
+    assert!(!setup.updater.is_due().await);
+    let list = SignerList::path_in(setup.data());
+    let checked = fs::metadata(&list).unwrap().modified().unwrap();
+    let setup = setup.checked(checked - DAY);
+    assert!(setup.updater.is_due().await);
+}
+
+#[tokio::test]
+async fn postponing_an_update_creates_no_list() {
+    let setup = Setup::publishing(list_from(5)).await;
+
+    setup.updater.postpone().await;
+
+    assert!(!setup.data().exists());
+}
+
+#[tokio::test]
+async fn update_is_never_due_without_a_list_or_if_it_is_turned_off() {
+    let setup = Setup::publishing(list_from(5)).await;
+    assert!(!setup.updater.is_due().await);
+
+    let setup = setup
+        .has(&list_from(5))
+        .checked(SystemTime::now() - 8 * DAY);
+    let with = |text: &str| ListUpdater::new(&config(text), setup.data(), NO_RETRIES).unwrap();
+    assert!(with("").is_due().await);
+    assert!(!with("signers.auto_update = false").is_due().await);
 }

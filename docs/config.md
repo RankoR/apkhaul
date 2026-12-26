@@ -42,6 +42,7 @@ A misspelled option, store, or `APKHAUL_` variable is an error. If it were ignor
 | `network.read_timeout_secs` | `APKHAUL_READ_TIMEOUT_SECS` | 30 | Longest pause while a response is received |
 | `network.user_agent` | `APKHAUL_USER_AGENT` | `apkhaul/<version>` | `User-Agent` header. Google Play gets that of the device instead, or that of `playhound` if it is asked for a signer or searched |
 | `signers.google_play` | `APKHAUL_SIGNERS_GOOGLE_PLAY` | `true` | Ask Google Play [who signs an app](stores.md#signers) that another store delivers. The proxy and the interval are those of the store `google-play` |
+| `signers.auto_update` | `APKHAUL_SIGNERS_AUTO_UPDATE` | `true` | Look once a week for a newer [local list of signers](stores.md#local-list) during `download`, if there is one |
 | `stores.<id>.proxy` | | `network.proxy` | Proxy for one store |
 | `stores.<id>.max_concurrent_requests` | | 4 | How many requests and downloads may run at the same time |
 | `stores.<id>.min_request_interval_ms` | | no pause | Shortest pause between the starts of two requests |

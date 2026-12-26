@@ -11,6 +11,7 @@
 //! | `network.read_timeout_secs` | `APKHAUL_READ_TIMEOUT_SECS` | 30 |
 //! | `network.user_agent` | `APKHAUL_USER_AGENT` | `apkhaul/<version>` |
 //! | `signers.google_play` | `APKHAUL_SIGNERS_GOOGLE_PLAY` | `true` |
+//! | `signers.auto_update` | `APKHAUL_SIGNERS_AUTO_UPDATE` | `true` |
 //! | `stores.<id>.proxy` | | `network.proxy` |
 //! | `stores.<id>.max_concurrent_requests` | | 4 |
 //! | `stores.<id>.min_request_interval_ms` | | no pause |

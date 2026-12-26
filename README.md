@@ -134,7 +134,7 @@ A valid signature shows that nobody has changed the APK since it was signed, not
 
 `--require-known-signer` refuses a package if nothing confirms the signer. `--ignore-signer-mismatch` accepts another signer than Google Play shows, for example if a developer signs an app with another key for each store. `--min-trust verified_official` leaves out all stores except the F-Droid repositories.
 
-Google learns from this which apps you download elsewhere. `apkhaul signers update` downloads a [signed list](https://github.com/RankoR/apkhaul/blob/main/docs/stores.md#local-list) of the signers of about 600,000 apps. With it, Google Play is asked only about apps that the list doesn't have, or has with another signer. The option [`signers.google_play`](https://github.com/RankoR/apkhaul/blob/main/docs/config.md#options) turns that off too.
+Google learns from this which apps you download elsewhere. `apkhaul signers update` downloads a [signed list](https://github.com/RankoR/apkhaul/blob/main/docs/stores.md#local-list) of the signers of about 600,000 apps. With it, Google Play is asked only about apps that the list doesn't have, or has with another signer. If there is a list, `apkhaul download` looks for a newer one on GitHub once a week. The [options](https://github.com/RankoR/apkhaul/blob/main/docs/config.md#options) `signers.google_play` and `signers.auto_update` turn these requests off.
 
 If you know the signer, you need neither the store nor Google Play for it. A package from anybody else is refused:
 
