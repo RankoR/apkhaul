@@ -10,10 +10,11 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 RUSTFLAGS=-Dwarnings RUSTDOCFLAGS=-Dwarnings cargo test --workspace --all-features --locked
 RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --all-features --no-deps --locked
 cargo package --workspace --locked
+diff <(grep '^//! | `' crates/apkhaul-core/src/config.rs | cut -d'|' -f2-4) <(grep '^| `' docs/config.md | cut -d'|' -f2-4)   # options in the docs
 cargo test -p apkhaul-core --all-features --locked <test_name>   # one test
 ```
 
-The first five mirror `.github/workflows/ci.yml`. If they differ, CI wins; a PR that changes the CI commands updates them here too. Changes to Rust code also need the coverage command from Tests, whether or not CI runs it. Changes that touch only prose need none of these. If a tool is missing and you can't install it, tell the user instead of skipping the check.
+The first six mirror `.github/workflows/ci.yml`. If they differ, CI wins; a PR that changes the CI commands updates them here too. Changes to Rust code also need the coverage command from Tests, whether or not CI runs it. Changes that touch only prose need only the `diff`. If a tool is missing and you can't install it, tell the user instead of skipping the check.
 
 ## Workflow
 

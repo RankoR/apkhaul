@@ -5,7 +5,7 @@
 //!
 //! | File | Environment | Default |
 //! | --- | --- | --- |
-//! | `sources` | `APKHAUL_SOURCES` | see [`registry`](crate::registry) |
+//! | `sources` | `APKHAUL_SOURCES` | the default order |
 //! | `network.proxy` | `APKHAUL_PROXY` | the system proxy |
 //! | `network.connect_timeout_secs` | `APKHAUL_CONNECT_TIMEOUT_SECS` | 10 |
 //! | `network.read_timeout_secs` | `APKHAUL_READ_TIMEOUT_SECS` | 30 |
@@ -41,8 +41,9 @@
 //! key, store, or `APKHAUL_` variable is an error, because ignoring one could mean, for example,
 //! connecting without the proxy.
 //!
-//! `sources` is the list of the stores to ask, in this order. The variable has their IDs with commas
-//! between them. A higher layer replaces the whole list.
+//! `sources` is the list of the stores to ask, in this order. [`registry`](crate::registry) has the
+//! default order. The variable has their IDs with commas between them. A higher layer replaces the
+//! whole list.
 //!
 //! A table `repositories.<id>` adds an F-Droid repository as a store with this ID, which can then have
 //! a table in `stores` too. It needs the address and the fingerprint of the signing key. For a
