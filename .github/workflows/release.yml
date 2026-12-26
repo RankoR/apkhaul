@@ -1,6 +1,11 @@
 # To release a version, set it in Cargo.toml, merge that, and push the tag `v<version>` on the merged
-# commit. A version with a hyphen, such as 1.0.0-rc.1, is a pre-release. If the last job fails, run it
-# again before pushing the next tag, because an older version could become the latest release otherwise.
+# commit. A version with a hyphen, such as 1.0.0-rc.1, is a pre-release. If one of the last two jobs
+# fails, run it again before pushing the next tag, because an older version could become the latest
+# release otherwise.
+#
+# On crates.io, the settings of each crate name this repository, this file, and the environment crates-io
+# as the trusted publisher. That needs a crate that exists, so the first version of a new crate has to be
+# published by hand.
 name: Release
 
 on:
@@ -48,6 +53,20 @@ jobs:
     name: Build
     needs: tag
     uses: $/.github/workflows/build.yml
+
+  # Building runs code of other crates, which must not get at the token for crates.io. So this job has no
+  # permission to request one, and `crates`, which has it, builds nothing.
+  package:
+    name: Check the packages
+    needs: tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # version and components from rust-toolchain.toml
+      - run: cargo package --workspace --locked
 
   attest:
     name: Attest the provenance
@@ -114,11 +133,58 @@ jobs:
           esac
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
 
+  # Comes after everything that can fail earlier, because a version on crates.io can't be replaced.
+  crates:
+    name: Publish the crates
+    needs: [package, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: crates-io # crates.io doesn't check the branch or tag, but an environment can
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install # version and components from rust-toolchain.toml
+      - name: Find the crates that crates.io doesn't have yet
+        id: missing
+        run: |
+          # If a run published only some of them, the next one goes on with the others.
+          crates=$(cargo metadata --no-deps --format-version 1 | jq --raw-output '.packages[] | select(.publish != []) | .name')
+          if [ -z "$crates" ]; then
+            echo "::error::Found no crates to publish"
+            exit 1
+          fi
+          packages=
+          for crate in $crates; do
+            status=$(curl --silent --show-error --retry 3 --user-agent "$GITHUB_REPOSITORY" --output /dev/null \
+              --write-out '%{http_code}' "https://crates.io/api/v1/crates/$crate/${GITHUB_REF_NAME#v}")
+            case "$status" in
+              200) echo "$crate is there already" ;;
+              404) packages+=" --package=$crate" ;;
+              *)
+                echo "::error::crates.io answered $status for $crate"
+                exit 1
+                ;;
+            esac
+          done
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+      - id: auth
+        if: steps.missing.outputs.packages != ''
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - if: steps.missing.outputs.packages != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          PACKAGES: ${{ steps.missing.outputs.packages }}
+        run: cargo publish --locked --no-verify $PACKAGES
+
   # Comes last, because a release tells people that everything is there. It also makes `tag` refuse
   # another run.
   release:
     name: Publish the release
-    needs: image
+    needs: [image, crates]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
