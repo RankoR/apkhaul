@@ -181,7 +181,8 @@ impl Serialize for Error {
 }
 
 /// Message of an error together with those of its sources.
-pub(crate) fn describe(error: &dyn std::error::Error) -> String {
+#[must_use]
+pub fn describe(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(error) = source {

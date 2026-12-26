@@ -4,10 +4,12 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aws_lc_rs::digest::{Context, SHA256};
 use flate2::Crc;
 use flate2::read::DeflateDecoder;
 
 use super::zip::{DEFLATED, End, Entry, LOCAL_HEADER, MAX_TAIL, STORED};
+use crate::model::Checksum;
 use crate::{Error, Result};
 
 /// Most that is unpacked from a file and the archives in it. A small one can claim to contain any
@@ -39,6 +41,11 @@ pub(super) struct Archive {
 
 impl Section {
     pub(super) fn open(path: &Path) -> Result<Self> {
+        // A pipe has no length, and opening one could wait forever for somebody who writes to it.
+        if !path.metadata().map_err(cant_open(path))?.is_file() {
+            let source = io::Error::new(ErrorKind::InvalidInput, "it isn't a regular file");
+            return Err(cant_open(path)(source));
+        }
         Self::of_file(File::open(path).map_err(cant_open(path))?, path)
     }
 
@@ -103,6 +110,14 @@ impl Section {
             left -= len as u64;
         }
         Ok(())
+    }
+
+    pub(super) fn sha256(&self) -> Result<Checksum> {
+        let mut context = Context::new(&SHA256);
+        self.for_each_block(1 << 20, |block| context.update(block))?;
+        let mut digest = [0; 32];
+        digest.copy_from_slice(context.finish().as_ref());
+        Ok(Checksum::Sha256(digest))
     }
 
     fn reader(&self) -> SectionReader<'_> {

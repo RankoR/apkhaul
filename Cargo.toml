@@ -10,16 +10,19 @@ license = "Apache-2.0"
 repository = "https://github.com/RankoR/apkhaul"
 
 [workspace.dependencies]
+apkhaul-core = { path = "crates/apkhaul-core", version = "0.1.0" }
 async-trait = "0.1.92"
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
+console = { version = "0.16.8", default-features = false, features = ["std"] }
 etcetera = "0.11.0"
 fastrand = "2.5.0"
 flate2 = "1.1.11"
 httpdate = "1.0.4"
 md-5 = "0.11.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "rustls", "socks", "system-proxy"] }
+rustix = { version = "1.1.7", features = ["termios"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 same-file = "1.0.6"
@@ -30,6 +33,7 @@ thiserror = "2.0.24"
 tokio = { version = "1.55.0", features = ["fs", "io-util", "rt", "sync", "time"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry", "std"] }
 url = "2.5.9"
 
 [workspace.lints.rust]
