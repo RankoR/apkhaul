@@ -46,3 +46,8 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 expect_used = "deny"
 unwrap_used = "deny"
+
+# On Linux, every HTTP client parses the root certificates of the system. Without optimization, that
+# is most of what the tests do.
+[profile.dev.package.rustls-pki-types]
+opt-level = 3
