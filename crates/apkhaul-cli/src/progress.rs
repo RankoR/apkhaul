@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use apkhaul_core::download;
 use apkhaul_core::resolver::{Event, FileProgress};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -56,8 +57,17 @@ impl Progress {
         };
         let message = format!("{} from {}{number}", self.label, file.source);
         BAR.set_message(printable(&message));
-        BAR.set_position(file.progress.downloaded);
-        if let Some(total) = file.progress.total {
+        self.show_download(file.progress);
+    }
+
+    /// Shows how far a download is.
+    #[expect(
+        clippy::unused_self,
+        reason = "there is a bar only as long as this exists"
+    )]
+    pub fn show_download(&self, progress: download::Progress) {
+        BAR.set_position(progress.downloaded);
+        if let Some(total) = progress.total {
             BAR.set_length(total);
             BAR.set_style(style(
                 "{spinner} {wide_msg} {bar:12} {bytes}/{total_bytes}, {bytes_per_sec}",

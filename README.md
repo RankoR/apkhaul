@@ -41,7 +41,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" -v apkhaul-cache:/cac
   ghcr.io/rankor/apkhaul download org.fdroid.fdroid
 ```
 
-Downloads go to `/data`, and `/cache` keeps the indexes of the F-Droid repositories for the next run. A configuration file belongs at `/config/apkhaul/config.toml`. The image has a tag for each version, `latest` for the newest release, and `edge` for the current state of `main`.
+Downloads go to `/data`, and `/cache` keeps the indexes of the F-Droid repositories and the local list of signers for the next run. A configuration file belongs at `/config/apkhaul/config.toml`. The image has a tag for each version, `latest` for the newest release, and `edge` for the current state of `main`.
 
 ### From source
 
@@ -79,6 +79,9 @@ apkhaul versions org.fdroid.fdroid
 
 # The stores, and which of them are asked
 apkhaul sources
+
+# Get a list of signers, so that fewer apps have to be looked up on Google Play
+apkhaul signers update
 
 # What a file is, and who signed it
 apkhaul verify app.apk
@@ -131,7 +134,7 @@ A valid signature shows that nobody has changed the APK since it was signed, not
 
 `--require-known-signer` refuses a package if nothing confirms the signer. `--ignore-signer-mismatch` accepts another signer than Google Play shows, for example if a developer signs an app with another key for each store. `--min-trust verified_official` leaves out all stores except the F-Droid repositories.
 
-Google learns from this which apps you download elsewhere. The option [`signers.google_play`](https://github.com/RankoR/apkhaul/blob/main/docs/config.md#options) turns it off.
+Google learns from this which apps you download elsewhere. `apkhaul signers update` downloads a [signed list](https://github.com/RankoR/apkhaul/blob/main/docs/stores.md#local-list) of the signers of about 600,000 apps. With it, Google Play is asked only about apps that the list doesn't have, or has with another signer. The option [`signers.google_play`](https://github.com/RankoR/apkhaul/blob/main/docs/config.md#options) turns that off too.
 
 If you know the signer, you need neither the store nor Google Play for it. A package from anybody else is refused:
 

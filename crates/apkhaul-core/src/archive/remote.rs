@@ -235,6 +235,22 @@ impl<'a> RemoteFile<'a> {
     }
 }
 
+/// Reads the first bytes of a remote file and how large it is. `None` means that the server doesn't send
+/// them alone.
+pub(crate) async fn remote_start(
+    client: &HttpClient,
+    url: &DownloadUrl,
+    len: u64,
+) -> Result<Option<(Vec<u8>, u64)>> {
+    let last = len.saturating_sub(1);
+    let is_start = |range: ContentRange| (range.start, range.last) == (0, last);
+    let answer = request(client, url, &format!("bytes=0-{last}"), is_start).await?;
+    Ok(match answer {
+        Answer::Part(size, start) => Some((start, size)),
+        Answer::Refused | Answer::Other => None,
+    })
+}
+
 async fn request(
     client: &HttpClient,
     url: &DownloadUrl,

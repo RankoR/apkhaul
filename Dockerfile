@@ -25,6 +25,7 @@ COPY --from=dist /$TARGETARCH/*LICENSE* /usr/share/doc/apkhaul/
 # Writable for everyone, because `docker run --user` can name any user.
 COPY --from=dist --chmod=777 /empty /cache
 COPY --from=dist --chmod=777 /empty /data
-ENV XDG_CACHE_HOME=/cache XDG_CONFIG_HOME=/config
+# The list of signers is data and not cache, but a single volume is enough for both.
+ENV XDG_CACHE_HOME=/cache XDG_DATA_HOME=/cache/data XDG_CONFIG_HOME=/config
 WORKDIR /data
 ENTRYPOINT ["apkhaul"]

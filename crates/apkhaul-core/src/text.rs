@@ -1,6 +1,9 @@
 //! Text from outside.
 
 use std::ops::Range;
+use std::path::Path;
+
+use serde::Serializer;
 
 #[cfg(test)]
 mod tests;
@@ -67,4 +70,9 @@ pub(crate) fn line_at(text: &str, span: Option<Range<usize>>) -> u64 {
 
 pub(crate) fn line_breaks(text: &str) -> u64 {
     text.matches('\n').count() as u64
+}
+
+/// The usual form of a path fails if it isn't Unicode, and then everything around it would be lost too.
+pub(crate) fn serialize_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(&path.display())
 }

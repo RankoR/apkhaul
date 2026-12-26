@@ -92,7 +92,8 @@ pub enum Command {
     /// and the signature, package ID, version, and ABIs of each APK.
     ///
     /// F-Droid repositories vouch for the signer of a package. For other stores, it has to be the one that
-    /// Google Play shows for the app, if it has the app.
+    /// Google Play shows for the app, if it has the app. `apkhaul signers update` downloads a list that
+    /// saves most of the requests for that.
     ///
     /// An interrupted download is continued by the next one.
     Download(Box<DownloadArgs>),
@@ -130,6 +131,10 @@ pub enum Command {
     /// Get credentials for a store
     #[command(subcommand)]
     Auth(AuthCommand),
+
+    /// Manage the local list of signers
+    #[command(subcommand)]
+    Signers(SignersCommand),
 
     /// Verify the signature of an APK or XAPK file and show what it is
     ///
@@ -198,7 +203,11 @@ impl Command {
         match self {
             Self::Download(args) => &args.search.sources,
             Self::Versions { search, .. } => &search.sources,
-            Self::Search(_) | Self::Sources | Self::Auth(_) | Self::Verify { .. } => &[],
+            Self::Search(_)
+            | Self::Sources
+            | Self::Auth(_)
+            | Self::Signers(_)
+            | Self::Verify { .. } => &[],
         }
     }
 }
@@ -272,6 +281,16 @@ pub enum AuthCommand {
         /// Email of the account
         email: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum SignersCommand {
+    /// Download the newest list of signers, unless it is there already
+    ///
+    /// The list has the signers that Google Play has shown for about 600,000 apps. With it, `apkhaul
+    /// download` asks Google Play only about apps that aren't in the list or have another signer there.
+    /// It has about 30 MB and comes from <https://github.com/RankoR/android-app-signers>.
+    Update,
 }
 
 impl GlobalArgs {

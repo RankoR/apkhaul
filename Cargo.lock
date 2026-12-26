@@ -92,6 +92,7 @@ dependencies = [
  "clap",
  "console",
  "flate2",
+ "httpdate",
  "indicatif",
  "rustix",
  "serde",

@@ -3,13 +3,14 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use tokio::task::JoinError;
 
 use super::{SignerLookup, SignerSource};
 use crate::model::{Checksum, PackageId};
@@ -21,7 +22,7 @@ mod tests;
 const FILE_NAME: &str = "signers.bin";
 
 /// The key that signs the releases of android-app-signers, from its `signers.pub.pem`.
-const PUBLIC_KEY: [u8; 32] = [
+pub(super) const PUBLIC_KEY: [u8; 32] = [
     0x7a, 0x2c, 0xc9, 0x0d, 0x7f, 0xc9, 0x03, 0x43, 0x28, 0xda, 0x81, 0x71, 0xe9, 0xe2, 0xb1, 0xd2,
     0xc8, 0xfb, 0xcb, 0x77, 0xf9, 0xdf, 0xa1, 0xac, 0xa6, 0x81, 0xa2, 0xed, 0x65, 0xfe, 0xc4, 0xe2,
 ];
@@ -29,9 +30,12 @@ const PUBLIC_KEY: [u8; 32] = [
 /// Largest list. All apps on Google Play together need about half of it.
 const MAX_LEN: u64 = 256 << 20;
 
+/// Its first second since 1970. The usual formats of a date end there.
+const YEAR_10000: u64 = 253_402_300_800;
+
 const MAGIC: &[u8; 8] = b"APPSIGN\0";
 const VERSION: u32 = 1;
-const HEADER_LEN: usize = 32;
+pub(super) const HEADER_LEN: usize = 32;
 const NAME_LEN: usize = 16;
 const SIGNER_LEN: usize = 32;
 const SIGNATURE_LEN: usize = 64;
@@ -46,10 +50,10 @@ pub struct SignerList {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Header {
+pub(super) struct Header {
     /// Number of records.
     count: usize,
-    built: SystemTime,
+    pub(super) built: SystemTime,
 }
 
 impl fmt::Debug for SignerList {
@@ -61,7 +65,7 @@ impl fmt::Debug for SignerList {
 }
 
 impl Header {
-    fn parse(header: &[u8; HEADER_LEN]) -> Result<Self> {
+    pub(super) fn parse(header: &[u8; HEADER_LEN]) -> Result<Self> {
         if !header.starts_with(MAGIC) {
             return Err(malformed("isn't one"));
         }
@@ -74,17 +78,25 @@ impl Header {
         }
         let count = usize::try_from(number(12)).map_err(|_| malformed("is too long"))?;
         let built = u64::from(number(16)) << 32 | u64::from(number(20));
-        let built = UNIX_EPOCH.checked_add(Duration::from_secs(built));
+        let built = Some(built).filter(|built| *built < YEAR_10000);
+        let built = built.and_then(|built| UNIX_EPOCH.checked_add(Duration::from_secs(built)));
         Ok(Self {
             count,
             built: built.ok_or_else(|| malformed("has an impossible date"))?,
         })
     }
 
-    /// Length of the whole file.
-    fn len(self) -> Option<usize> {
-        let records = self.count.checked_mul(NAME_LEN + SIGNER_LEN)?;
-        records.checked_add(HEADER_LEN + SIGNATURE_LEN)
+    /// Checks how long the whole file is.
+    pub(super) fn check_len(self, len: u64) -> Result<()> {
+        let records = self.count.checked_mul(NAME_LEN + SIGNER_LEN);
+        let expected = records.and_then(|len| len.checked_add(HEADER_LEN + SIGNATURE_LEN));
+        if expected.map(|len| len as u64) != Some(len) {
+            return Err(malformed("has another length than it says"));
+        }
+        if len > MAX_LEN {
+            return Err(malformed("is too long"));
+        }
+        Ok(())
     }
 }
 
@@ -106,39 +118,38 @@ impl SignerList {
         Self::open_signed_with(PUBLIC_KEY, data_dir).await
     }
 
-    async fn open_signed_with(key: [u8; 32], data_dir: &Path) -> Result<Option<Self>> {
+    pub(super) async fn open_signed_with(key: [u8; 32], data_dir: &Path) -> Result<Option<Self>> {
         let path = Self::path_in(data_dir);
         let loaded = tokio::task::spawn_blocking(move || Self::load(&path, key)).await;
-        loaded.map_err(|error| Error::Io {
-            context: "reading the list of signers was aborted".into(),
-            source: error.into(),
-        })?
+        loaded.map_err(aborted)?
     }
 
     fn load(path: &Path, key: [u8; 32]) -> Result<Option<Self>> {
-        let unreadable = |source| Error::Io {
-            context: format!("can't read {}", path.display()),
-            source,
-        };
         let file = match File::open(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            file => file.map_err(unreadable)?,
+            file => file.map_err(unreadable(path))?,
         };
-        let len = file.metadata().map_err(unreadable)?.len();
-        let list = if len > MAX_LEN {
-            Err(malformed("is too long"))
-        } else {
-            let mut content = Vec::new();
-            let read = file.take(len).read_to_end(&mut content);
-            read.map_err(unreadable)?;
-            Self::parse(content, key)
-        };
-        list.map(Some).map_err(|error| match error {
+        let list = Self::read(file, path, key).map_err(|error| match error {
             Error::SignatureMismatch(what) => {
                 Error::SignatureMismatch(format!("{}: {what}", path.display()))
             }
-            error => Error::Parse(format!("{}: {error}", path.display())),
-        })
+            Error::Parse(what) => Error::Parse(format!("{}: {what}", path.display())),
+            error => error,
+        });
+        list.map(Some)
+    }
+
+    /// Reads an open file from its beginning.
+    pub(super) fn read(mut file: File, path: &Path, key: [u8; 32]) -> Result<Self> {
+        file.rewind().map_err(unreadable(path))?;
+        let len = file.metadata().map_err(unreadable(path))?.len();
+        if len > MAX_LEN {
+            return Err(malformed("is too long"));
+        }
+        let mut content = Vec::new();
+        let read = file.take(len).read_to_end(&mut content);
+        read.map_err(unreadable(path))?;
+        Self::parse(content, key)
     }
 
     pub(super) fn parse(content: Vec<u8>, key: [u8; 32]) -> Result<Self> {
@@ -151,9 +162,7 @@ impl SignerList {
         })?;
         let header = signed.first_chunk();
         let header = Header::parse(header.ok_or_else(|| malformed("is too short"))?)?;
-        if header.len() != Some(content.len()) {
-            return Err(malformed("has another length than it says"));
-        }
+        header.check_len(content.len() as u64)?;
         let list = Self { content, header };
         // The search needs it.
         if !list.names().is_sorted() {
@@ -166,6 +175,12 @@ impl SignerList {
     #[must_use]
     pub const fn built(&self) -> SystemTime {
         self.header.built
+    }
+
+    /// How many apps it has.
+    #[must_use]
+    pub fn apps(&self) -> usize {
+        self.names().chunk_by(|a, b| a == b).count()
     }
 
     /// The certificates of an app, none if the list doesn't have it.
@@ -207,6 +222,18 @@ impl SignerLookup for SignerList {
     }
 }
 
-fn malformed(what: &str) -> Error {
+pub(super) fn aborted(error: JoinError) -> Error {
+    Error::Io {
+        context: "reading the list of signers was aborted".into(),
+        source: error.into(),
+    }
+}
+
+fn unreadable(path: &Path) -> impl FnOnce(std::io::Error) -> Error {
+    let context = format!("can't read {}", path.display());
+    |source| Error::Io { context, source }
+}
+
+pub(super) fn malformed(what: &str) -> Error {
     Error::Parse(format!("the list of signers {what}"))
 }
