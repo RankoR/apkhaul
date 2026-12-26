@@ -97,13 +97,21 @@ A file from any store has to pass these checks. Otherwise, it is removed, and th
 
 - It has the size and the checksum that the store names, as far as it names them.
 - Every APK has a valid signature.
+- The signer is one that Google Play shows for the app, unless you name the signer or the store vouches for it.
 - The package ID and the `versionCode` are what you asked for and what the store named.
 - If you asked for a `versionName`, the package has it. If only the store calls the version so, a warning says that. If you asked for none, it isn't compared: the name of the file has the `versionName` of the store, and the output has that of the package.
 - With `--abi`, the package runs on one of these ABIs. Nothing else is checked about them: the name of the file has the ABIs that the store names, and the output has those of the package.
 
-A valid signature shows that nobody has changed the APK since it was signed, not who signed it. How much the rest is worth depends on the store: F-Droid repositories sign a list with the checksums of all files, and apkhaul verifies that too. For all other stores, you rely on what the store says. `--min-trust verified_official` leaves them out.
+A valid signature shows that nobody has changed the APK since it was signed, not who signed it. What shows that depends on the store:
 
-If you know the signer, you don't have to rely on the store. A package from anybody else is then refused:
+- F-Droid repositories sign a list with the checksums of all files, and apkhaul verifies that.
+- For the other stores, apkhaul asks Google Play, which shows the signers of each app. This needs no account. A package from another signer is refused. If Google Play doesn't have the app or can't be asked, the package is accepted, and the output says that nothing confirms the signer. You rely on what the store says then.
+
+`--require-known-signer` refuses a package if nothing confirms the signer. `--ignore-signer-mismatch` accepts another signer than Google Play shows, for example if a developer signs an app with another key for each store. `--min-trust verified_official` leaves out all stores except the F-Droid repositories.
+
+Google learns from this which apps you download elsewhere. The option [`signers.google_play`](https://github.com/RankoR/apkhaul/blob/main/docs/config.md#options) turns it off.
+
+If you know the signer, you need neither the store nor Google Play for it. A package from anybody else is refused:
 
 ```sh
 # The same signer as that of a file you trust, for example for an update
@@ -116,8 +124,8 @@ apkhaul download org.fdroid.fdroid \
 
 These things are not checked:
 
-- Expansion files (OBB), `.dm` files, and everything in an XAPK besides its APKs have no signature. Not even an expected signer says anything about them. The output marks such files.
-- A store can offer an outdated version. The signer is the same then, so an expected signer doesn't show that.
+- Expansion files (OBB), `.dm` files, and everything in an XAPK besides its APKs have no signature. Not even the right signer says anything about them. The output marks such files.
+- A store can offer an outdated version. The signer is the same then, so this doesn't show it.
 - apkhaul doesn't look for malware.
 
 ## Disclaimer

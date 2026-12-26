@@ -22,6 +22,7 @@ impl Store for Stub {
             list_versions: false,
             version_name: true,
             version_code: true,
+            vouches_for_signer: false,
         }
     }
 

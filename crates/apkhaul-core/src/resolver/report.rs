@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Serialize, Serializer};
 
+use super::known_signer::SignerCheck;
 use crate::Error;
 use crate::archive::PackageInfo;
 use crate::model::{ArtifactKind, Checksum, PackageId, TrustLevel, VersionInfo};
@@ -18,6 +19,8 @@ pub struct DownloadReport {
     pub version_name: Option<String>,
     /// How far the store vouches for the release.
     pub trust_level: TrustLevel,
+    /// Whether the signer is the right one. It says nothing about files without a signature.
+    pub signer_check: SignerCheck,
     /// The builds, the best match first. There is only one unless the query asked for all.
     pub variants: Vec<DownloadedVariant>,
     /// Stores that were asked before and couldn't deliver, in the order of the search.
@@ -118,7 +121,7 @@ pub enum Outcome {
     Unavailable,
     /// It can't do what was requested, so it may have the release.
     Unsupported,
-    /// It or its release is less trusted than requested.
+    /// It or its release is less trusted than requested, or it isn't known who signs the package.
     Untrusted,
     /// Something went wrong, so nobody knows whether it has the release.
     Failed,

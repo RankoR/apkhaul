@@ -8,6 +8,7 @@ use apkhaul_core::Error;
 use apkhaul_core::batch::{BatchFormat, CsvColumns, PackageSpec, read_batch};
 use apkhaul_core::filename::FilenameTemplate;
 use apkhaul_core::model::TrustLevel;
+use apkhaul_core::resolver::SignerPolicy;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, ValueEnum};
 
@@ -66,6 +67,19 @@ pub struct DownloadArgs {
 
     #[command(flatten)]
     pub signer: SignerArgs,
+
+    /// Refuse a package if nothing shows who has to sign it
+    ///
+    /// Without this option, a package is accepted if Google Play doesn't have the app or can't be asked.
+    /// F-Droid repositories and Google Play itself vouch for the signer.
+    #[arg(long)]
+    require_known_signer: bool,
+
+    /// Accept a package with another signer than Google Play shows for the app
+    ///
+    /// A warning says which one Google Play shows. This has no effect on an expected signer.
+    #[arg(long, conflicts_with_all = ["require_known_signer", "SignerArgs"])]
+    ignore_signer_mismatch: bool,
 
     /// Directory for the files
     #[arg(long, value_name = "DIR", default_value = ".")]
@@ -161,6 +175,17 @@ impl DownloadArgs {
             Error::Parse(why) => Failure::usage(why),
             error => error.into(),
         })
+    }
+
+    /// What to do with a package whose signer isn't the one on Google Play.
+    pub const fn signer_policy(&self) -> SignerPolicy {
+        if self.require_known_signer {
+            SignerPolicy::RequireKnown
+        } else if self.ignore_signer_mismatch {
+            SignerPolicy::AcceptAny
+        } else {
+            SignerPolicy::RefuseOther
+        }
     }
 
     pub const fn min_trust(&self) -> TrustLevel {

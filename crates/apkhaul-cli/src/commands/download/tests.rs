@@ -1,9 +1,10 @@
 use std::path::Path;
 
+use apkhaul_core::Error;
 use apkhaul_core::archive::{Abis, PackageInfo};
 use apkhaul_core::model::{ArtifactKind, Checksum, TrustLevel};
 use apkhaul_core::resolver::{
-    DownloadReport, DownloadedArtifact, DownloadedVariant, SignatureCoverage,
+    DownloadReport, DownloadedArtifact, DownloadedVariant, SignatureCoverage, SignerCheck,
 };
 
 use super::other_files;
@@ -38,6 +39,7 @@ fn report(version_name: &str, files: Vec<DownloadedArtifact>) -> DownloadReport 
         package_id: package.package_id.clone(),
         version_name: None,
         trust_level: TrustLevel::ThirdPartyUntrusted,
+        signer_check: SignerCheck::Off,
         variants: vec![DownloadedVariant { package, files }],
         passed_over: Vec::new(),
     }
@@ -97,5 +99,53 @@ fn what_the_signature_does_not_cover_is_named() {
     assert_eq!(lines.len(), 2 + ends.len());
     for (line, end) in lines[2..].iter().zip(ends) {
         assert!(line.ends_with(end), "{lines:?}");
+    }
+}
+
+#[test]
+fn people_see_what_google_play_says_about_the_signer() {
+    let known = Checksum::Sha256([1; 32]);
+    let blocked = Error::RateLimited { retry_after: None };
+    for (signer_check, line, warning) in [
+        (SignerCheck::Expected, None, None),
+        (SignerCheck::Vouched, None, None),
+        (SignerCheck::Off, None, None),
+        (
+            SignerCheck::Match,
+            Some("  Google Play shows the same signer"),
+            None,
+        ),
+        (
+            SignerCheck::NotListed,
+            Some("  Google Play doesn't have the app, so nothing confirms the signer"),
+            None,
+        ),
+        (
+            SignerCheck::Mismatch {
+                known: vec![known, known],
+            },
+            None,
+            Some(format!(
+                "Google Play shows another signer: {known} or {known}"
+            )),
+        ),
+        (
+            SignerCheck::LookupFailed { error: blocked },
+            None,
+            Some(
+                "nothing confirms the signer, because the lookup on Google Play failed: rate limited"
+                    .to_owned(),
+            ),
+        ),
+    ] {
+        let report = DownloadReport {
+            signer_check,
+            ..report("1.2", Vec::new())
+        };
+
+        let lines = report.lines();
+        // Around it are the source and the package.
+        assert_eq!(lines.get(1..lines.len() - 1).unwrap(), line.as_slice());
+        assert_eq!(report.warnings(), Vec::from_iter(warning));
     }
 }

@@ -46,6 +46,28 @@ fn debug_output_of_a_source_has_only_its_id() {
     assert_eq!(format!("{sources:?}"), "[Source(\"f-droid\")]");
 }
 
+/// Whatever is in this list isn't compared with Google Play.
+#[test]
+fn only_signed_repositories_and_google_play_vouch_for_signers() {
+    let config = with_repositories("");
+    let sources = open(&config, &all_ids(&config), None).unwrap();
+
+    let mut stores: Vec<_> = sources.iter().map(super::Source::store).collect();
+    stores.retain(|store| store.capabilities().vouches_for_signer);
+    let ids: Vec<_> = stores.into_iter().map(crate::store::Store::id).collect();
+
+    let expected = [
+        "f-droid",
+        "izzyondroid",
+        "guardianproject",
+        "one",
+        "two",
+        "google-play",
+        "microg",
+    ];
+    assert_eq!(ids, expected);
+}
+
 #[test]
 fn default_order_has_the_stores_that_need_nothing() {
     assert_eq!(active_ids(&config("")), DEFAULT);

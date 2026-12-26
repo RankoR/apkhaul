@@ -88,6 +88,9 @@ pub enum Command {
     /// only after all of them have passed the checks: the size and the checksum that the store names,
     /// and the signature, package ID, version, and ABIs of each APK.
     ///
+    /// F-Droid repositories vouch for the signer of a package. For other stores, it has to be the one that
+    /// Google Play shows for the app, if it has the app.
+    ///
     /// An interrupted download is continued by the next one.
     Download(Box<DownloadArgs>),
 

@@ -103,6 +103,15 @@ pub enum Error {
     #[error("signature mismatch: {0}")]
     SignatureMismatch(String),
 
+    /// It was requested that Google Play shows who signs the package, but it doesn't.
+    #[error("it isn't known who signs {package}: {}", reason.as_deref().unwrap_or("Google Play doesn't have it"))]
+    SignerUnknown {
+        /// Requested package.
+        package: PackageId,
+        /// Why Google Play wasn't asked or gave no answer, or `None` if it doesn't have the package.
+        reason: Option<String>,
+    },
+
     /// A file is another package, version, or build than the store said.
     #[error("not the requested package: {0}")]
     PackageMismatch(String),
@@ -160,6 +169,7 @@ impl Error {
             Self::ChecksumMismatch { .. } => "checksum_mismatch",
             Self::SizeMismatch { .. } => "size_mismatch",
             Self::SignatureMismatch(_) => "signature_mismatch",
+            Self::SignerUnknown { .. } => "signer_unknown",
             Self::PackageMismatch(_) => "package_mismatch",
             Self::Unsupported(_) => "unsupported",
             Self::InvalidConfig(_) => "invalid_config",

@@ -118,6 +118,29 @@ fn every_network_option_can_come_from_any_layer() {
 }
 
 #[test]
+fn lookup_of_signers_can_be_turned_off_and_on_in_any_layer() {
+    const VARIABLE: &str = "APKHAUL_SIGNERS_GOOGLE_PLAY";
+    let asks = |text: &str, vars: &[(&str, &str)], cli: Option<bool>| {
+        let mut layer = ConfigLayer::default();
+        layer.signers.google_play = cli;
+        load(text, env(vars), layer).unwrap().signers.google_play
+    };
+    let off = "[signers]\ngoogle_play = false";
+
+    assert!(asks("", &[], None));
+    assert!(!asks(off, &[], None));
+    assert!(asks(off, &[(VARIABLE, "true")], None));
+    assert!(!asks("", &[(VARIABLE, "false")], None));
+    assert!(asks(off, &[(VARIABLE, "false")], Some(true)));
+    let message = invalid_config(load(
+        "signers.google = false",
+        NO_ENV,
+        ConfigLayer::default(),
+    ));
+    assert!(message.contains("google"), "{message}");
+}
+
+#[test]
 fn store_options_are_merged_by_store() {
     let lower = "
         [network]
@@ -384,6 +407,7 @@ fn malformed_values_are_rejected_without_repeating_secrets() {
         ("APKHAUL_PROXY", "user:hunter2@proxy.example:3128"),
         ("APKHAUL_CONNECT_TIMEOUT_SECS", "0"),
         ("APKHAUL_READ_TIMEOUT_SECS", "soon"),
+        ("APKHAUL_SIGNERS_GOOGLE_PLAY", "no"),
     ] {
         let vars = env(&[(name, value)]);
         let message = invalid_config(load("", vars, ConfigLayer::default()));

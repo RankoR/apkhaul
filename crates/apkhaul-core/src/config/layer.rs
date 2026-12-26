@@ -10,7 +10,9 @@ use super::galaxy_store::{GALAXY_STORE, GalaxyStoreTable};
 use super::google_play::{GOOGLE_PLAY, GooglePlayTable};
 use super::taptap::{TAPTAP, TapTapTable};
 use super::xiaomi_getapps::{XIAOMI_GETAPPS, XiaomiGetAppsTable};
-use super::{GalaxyStoreLayer, GooglePlayLayer, ProxyUrl, TapTapLayer, XiaomiGetAppsLayer};
+use super::{
+    GalaxyStoreLayer, GooglePlayLayer, ProxyUrl, SignersLayer, TapTapLayer, XiaomiGetAppsLayer,
+};
 use crate::error::without_value;
 use crate::model::DownloadUrl;
 use crate::text::line_at;
@@ -28,6 +30,8 @@ pub struct ConfigLayer {
     pub sources: Option<Vec<String>>,
     /// The `[network]` table.
     pub network: NetworkLayer,
+    /// The `[signers]` table.
+    pub signers: SignersLayer,
     /// The `[stores.<id>]` tables.
     pub stores: BTreeMap<String, StoreLayer>,
     /// The `[repositories.<id>]` tables.
@@ -48,6 +52,7 @@ pub struct ConfigLayer {
 struct File {
     sources: Option<Vec<String>>,
     network: NetworkLayer,
+    signers: SignersLayer,
     stores: Stores,
     repositories: BTreeMap<String, RepositoryLayer>,
 }
@@ -57,6 +62,7 @@ impl From<File> for ConfigLayer {
         Self {
             sources: file.sources,
             network: file.network,
+            signers: file.signers,
             stores: file.stores.common,
             repositories: file.repositories,
             google_play: file.stores.google_play,
@@ -203,6 +209,7 @@ impl ConfigLayer {
                 .or(self.network.read_timeout_secs),
             user_agent: upper.network.user_agent.or(self.network.user_agent),
         };
+        self.signers = self.signers.overridden_by(upper.signers);
         self.google_play = self.google_play.overridden_by(upper.google_play);
         self.galaxy_store = self.galaxy_store.overridden_by(upper.galaxy_store);
         self.taptap = self.taptap.overridden_by(upper.taptap);
@@ -293,6 +300,9 @@ impl Environment {
                     network.read_timeout_secs = Some(parse(&name, value)?);
                 }
                 "APKHAUL_USER_AGENT" => network.user_agent = Some(value.to_owned()),
+                "APKHAUL_SIGNERS_GOOGLE_PLAY" => {
+                    env.layer.signers.google_play = Some(parse(&name, value)?);
+                }
                 "GOOGLE_EMAIL" => google_play.email = Some(value.to_owned()),
                 "GOOGLE_AAS_TOKEN" => google_play.aas_token = Some(parse(&name, value)?),
                 "GOOGLE_AUTH_TOKEN" => google_play.auth_token = Some(parse(&name, value)?),

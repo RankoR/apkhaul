@@ -131,6 +131,7 @@ fn the_document_has_everything_about_the_files() {
             "package_id": APP,
             "version_name": "1.2",
             "trust_level": "verified_official",
+            "signer_check": { "status": "vouched" },
             "variants": [{
                 "package": package,
                 "files": [{
@@ -675,6 +676,31 @@ fn a_mistake_is_found_before_the_first_download() {
             "cannot be used with",
         ),
         (&[APP, "--min-trust", "high"], "usage", "verified_official"),
+        (
+            &[APP, "--ignore-signer-mismatch", "--require-known-signer"],
+            "usage",
+            "cannot be used with",
+        ),
+        (
+            &[
+                APP,
+                "--ignore-signer-mismatch",
+                "--expected-signer",
+                &signer,
+            ],
+            "usage",
+            "cannot be used with",
+        ),
+        (
+            &[
+                APP,
+                "--ignore-signer-mismatch",
+                "--match-signer",
+                "good.txt",
+            ],
+            "usage",
+            "cannot be used with",
+        ),
         (&[APP, "--abi", "arm"], "usage", "unknown ABI \"arm\""),
         (&[APP, "--region", "Germany"], "usage", "invalid country"),
         (&[APP, "--locale", "german"], "usage", "invalid locale"),
@@ -698,6 +724,19 @@ fn a_mistake_is_found_before_the_first_download() {
         assert!(downloaded.is_empty(), "{args:?}");
     }
     assert!(setup.servers[0].requests().is_empty());
+}
+
+#[test]
+fn a_repository_vouches_for_the_signer_even_if_google_play_is_not_asked() {
+    for lookup in ["true", "false"] {
+        let setup = Setup::with_apks(&[app()]);
+        let mut command = setup.command(&["download", APP, "--require-known-signer"]);
+        command.env("APKHAUL_SIGNERS_GOOGLE_PLAY", lookup);
+
+        let run = common::run(command, "");
+
+        assert_eq!(run.code, Some(0), "{run:?}");
+    }
 }
 
 #[test]

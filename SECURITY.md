@@ -6,7 +6,7 @@ Please [report it privately](https://github.com/RankoR/apkhaul/security/advisori
 
 These are vulnerabilities, for example:
 
-- a file gets its final name although a checksum, the signature, or the package ID doesn't match,
+- a file gets its final name although a checksum, the signature, the signer, or the package ID doesn't match,
 - a store can write files outside the output directory, or crash the program or fill the memory with a malformed answer,
 - a token, a proxy password, or a signed URL appears in the output, a log, or an error message, except for the token that `apkhaul auth google-play` prints as its result,
 - a request ignores the configured proxy.

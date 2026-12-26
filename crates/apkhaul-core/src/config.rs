@@ -10,6 +10,7 @@
 //! | `network.connect_timeout_secs` | `APKHAUL_CONNECT_TIMEOUT_SECS` | 10 |
 //! | `network.read_timeout_secs` | `APKHAUL_READ_TIMEOUT_SECS` | 30 |
 //! | `network.user_agent` | `APKHAUL_USER_AGENT` | `apkhaul/<version>` |
+//! | `signers.google_play` | `APKHAUL_SIGNERS_GOOGLE_PLAY` | `true` |
 //! | `stores.<id>.proxy` | | `network.proxy` |
 //! | `stores.<id>.max_concurrent_requests` | | 4 |
 //! | `stores.<id>.min_request_interval_ms` | | no pause |
@@ -62,6 +63,7 @@ mod google_play;
 mod layer;
 mod proxy;
 mod secret;
+mod signers;
 mod taptap;
 mod xiaomi_getapps;
 
@@ -86,6 +88,7 @@ pub use google_play::{GooglePlayConfig, GooglePlayLayer};
 pub use layer::{ConfigLayer, NetworkLayer, RepositoryLayer, StoreLayer};
 pub use proxy::{InvalidProxyUrl, ProxyUrl};
 pub use secret::{InvalidSecret, Secret};
+pub use signers::{SignersConfig, SignersLayer};
 pub(crate) use taptap::TAPTAP;
 pub use taptap::{TapTapConfig, TapTapLayer, TapTapRegion};
 pub(crate) use xiaomi_getapps::XIAOMI_GETAPPS;
@@ -105,6 +108,8 @@ pub struct Config {
     pub sources: Option<Vec<String>>,
     /// Options shared by all requests.
     pub network: NetworkConfig,
+    /// Options for checking who signed a package.
+    pub signers: SignersConfig,
     /// Options of single stores by [`Store::id`](crate::store::Store::id).
     pub stores: BTreeMap<String, StoreConfig>,
     /// F-Droid repositories that were added or changed, by the ID of the store. The complete list is
@@ -216,6 +221,7 @@ impl From<ConfigLayer> for Config {
         let ConfigLayer {
             sources,
             network,
+            signers,
             stores,
             repositories,
             google_play,
@@ -237,6 +243,7 @@ impl From<ConfigLayer> for Config {
                     .user_agent
                     .unwrap_or_else(|| DEFAULT_USER_AGENT.to_owned()),
             },
+            signers: signers.into(),
             stores: stores
                 .into_iter()
                 .map(|(id, store)| (id, store.into()))

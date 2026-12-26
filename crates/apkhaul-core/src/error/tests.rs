@@ -52,6 +52,13 @@ fn messages_name_what_was_asked_for() {
             },
             "the trust level is third_party_untrusted, but at least official_store is required",
         ),
+        (
+            Error::SignerUnknown {
+                package: package(),
+                reason: None,
+            },
+            "it isn't known who signs org.example.app: Google Play doesn't have it",
+        ),
         (Error::RateLimited { retry_after: None }, "rate limited"),
         (
             Error::RateLimited {
@@ -133,6 +140,13 @@ fn kinds_are_stable() {
         (
             Error::SignatureMismatch(String::new()),
             "signature_mismatch",
+        ),
+        (
+            Error::SignerUnknown {
+                package: package(),
+                reason: None,
+            },
+            "signer_unknown",
         ),
         (Error::PackageMismatch(String::new()), "package_mismatch"),
         (Error::Unsupported(String::new()), "unsupported"),
