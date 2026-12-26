@@ -7,7 +7,7 @@ ARG TARGETARCH
 WORKDIR /src
 COPY . .
 RUN rustup toolchain install # version from rust-toolchain.toml
-RUN cargo build --release --locked --package apkhaul-cli
+RUN cargo build --release --locked --package apkhaul
 RUN mkdir -p /dist/empty "/dist/$TARGETARCH" \
   && cp target/release/apkhaul LICENSE crates/apkhaul-core/THIRD_PARTY_LICENSES.md "/dist/$TARGETARCH"
 

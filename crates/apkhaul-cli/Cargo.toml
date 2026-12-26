@@ -1,5 +1,5 @@
 [package]
-name = "apkhaul-cli"
+name = "apkhaul"
 description = "Command-line downloader for free Android packages from multiple stores"
 version.workspace = true
 edition.workspace = true
@@ -11,10 +11,6 @@ keywords.workspace = true
 categories = ["command-line-utilities"]
 # They need files of apkhaul-core that a package can't have.
 exclude = ["tests/"]
-
-[[bin]]
-name = "apkhaul"
-path = "src/main.rs"
 
 [dependencies]
 apkhaul-core.workspace = true
