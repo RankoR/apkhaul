@@ -13,6 +13,7 @@ use super::xiaomi_getapps::{XIAOMI_GETAPPS, XiaomiGetAppsTable};
 use super::{GalaxyStoreLayer, GooglePlayLayer, ProxyUrl, TapTapLayer, XiaomiGetAppsLayer};
 use crate::error::without_value;
 use crate::model::DownloadUrl;
+use crate::text::line_at;
 use crate::{Error, Result};
 
 const ENV_PREFIX: &str = "APKHAUL_";
@@ -234,10 +235,7 @@ impl ConfigLayer {
 fn parse_toml(text: &str) -> Result<ConfigLayer, String> {
     toml::from_str(text).map_err(|error: toml::de::Error| {
         // Unlike `message`, the `Display` form also quotes the whole line.
-        let line = error
-            .span()
-            .and_then(|span| text.get(..span.start))
-            .map_or(1, |before| before.matches('\n').count() + 1);
+        let line = line_at(text, error.span());
         format!("line {line}: {}", without_value(error.message()))
     })
 }
