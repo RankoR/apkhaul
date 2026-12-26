@@ -15,6 +15,7 @@ pub mod archive;
 pub mod config;
 pub mod download;
 pub mod error;
+pub mod filename;
 pub mod http;
 mod json;
 pub mod model;
@@ -23,6 +24,7 @@ pub mod registry;
 pub mod resolver;
 pub mod store;
 pub mod stores;
+pub mod text;
 
 #[cfg(test)]
 mod tests;
