@@ -1,8 +1,10 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flate2::Compression;
 use tempfile::TempDir;
 use url::Url;
 
@@ -555,6 +557,48 @@ async fn response_that_is_not_the_file_is_refused() {
         let result = setup.download(&setup.request()).await;
 
         assert!(matches!(result, Err(Error::Http { .. })), "{result:?}");
+        assert!(setup.files().is_empty());
+    }
+}
+
+/// `CONTENT` in each encoding that HTTP has, without the compression itself: all of them can also store
+/// data as it is.
+fn encoded() -> [(&'static str, Vec<u8>); 4] {
+    let len = u32::try_from(CONTENT.len()).unwrap();
+    let small = u8::try_from(len).unwrap();
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), Compression::none());
+    gzip.write_all(CONTENT).unwrap();
+    let mut deflate = flate2::write::ZlibEncoder::new(Vec::new(), Compression::none());
+    deflate.write_all(CONTENT).unwrap();
+    // A stored block, and an empty one that ends the stream.
+    let brotli = [
+        &((len - 1) << 4 | 1 << 20).to_le_bytes()[..3],
+        CONTENT,
+        &[3],
+    ]
+    .concat();
+    // The header of the frame with the size of the content, and that of a last block that is stored.
+    let block = &(len << 3 | 1).to_le_bytes()[..3];
+    let zstd = [&[0x28, 0xb5, 0x2f, 0xfd, 0x20, small], block, CONTENT].concat();
+    [
+        ("gzip", gzip.finish().unwrap()),
+        ("deflate", deflate.finish().unwrap()),
+        ("br", brotli),
+        ("zstd", zstd),
+    ]
+}
+
+/// Other crates can make reqwest able to unpack each of these.
+#[tokio::test]
+async fn file_that_was_compressed_in_transit_is_refused() {
+    for (encoding, body) in encoded() {
+        let reply = Reply::new(200, body).with("content-encoding", encoding);
+        let setup = Setup::with_replies(vec![reply]).await;
+
+        let result = setup.download(&setup.request()).await;
+
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("compressed"), "{encoding}: {message}");
         assert!(setup.files().is_empty());
     }
 }
