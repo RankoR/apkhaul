@@ -39,15 +39,13 @@ pub(super) struct Archive {
 
 impl Section {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        let open = || {
-            let file = File::open(path)?;
-            let len = file.metadata()?.len();
-            Ok((file, len))
-        };
-        let (file, len) = open().map_err(|source| Error::Io {
-            context: format!("can't open {}", path.display()),
-            source,
-        })?;
+        Self::of_file(File::open(path).map_err(cant_open(path))?, path)
+    }
+
+    /// A file that is open already. The path is for error messages, and temporary files are created next
+    /// to it.
+    pub(super) fn of_file(file: File, path: &Path) -> Result<Self> {
+        let len = file.metadata().map_err(cant_open(path))?.len();
         Ok(Self {
             source: Arc::new(Source::File(file)),
             path: path.into(),
@@ -120,6 +118,11 @@ impl Section {
             source,
         }
     }
+}
+
+fn cant_open(path: &Path) -> impl FnOnce(io::Error) -> Error {
+    let context = format!("can't open {}", path.display());
+    |source| Error::Io { context, source }
 }
 
 /// Reads a section. All readers of a file share its position, so each one keeps its own.

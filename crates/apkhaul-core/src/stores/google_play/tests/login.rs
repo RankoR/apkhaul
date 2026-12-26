@@ -268,8 +268,9 @@ async fn rejected_login_is_not_repeated() {
 async fn login_that_failed_for_another_reason_is_repeated() {
     for (reply, kind) in [
         (page(403), "blocked_by_anti_bot"),
-        (Reply::new(403, "Error=ServiceUnavailable"), "auth_required"),
-        (Reply::new(200, "Error=ServiceUnavailable"), "auth_required"),
+        (Reply::new(403, "Error=ServiceUnavailable"), "http"),
+        (Reply::new(200, "Error=ServiceUnavailable"), "http"),
+        (Reply::new(403, "Error=NeedsBrowser"), "auth_required"),
         (Reply::new(403, ""), "auth_required"),
         // From the proxy.
         (Reply::new(407, ""), "auth_required"),
@@ -525,13 +526,12 @@ async fn rejected_credentials_are_an_auth_failure() {
             "in a browser (NeedsBrowser)",
         ),
         ("/auth", Reply::new(403, "hunter2"), "in a browser"),
-        ("/auth", Reply::new(401, "hunter2"), "401"),
+        ("/auth", Reply::new(401, "hunter2"), "in a browser"),
         (
             "/auth",
             Reply::new(200, "Error=BadAuthentication\nAuth=hunter2"),
             "wrong, expired",
         ),
-        ("/checkin", Reply::new(401, "hunter2"), "401"),
         ("/fdfe/toc", refusal(401, "hunter2"), "expired"),
         ("/fdfe/toc", refusal(403, "hunter2"), "log in"),
         ("/fdfe/uploadDeviceConfig", refusal(403, ""), "log in"),
@@ -540,6 +540,20 @@ async fn rejected_credentials_are_an_auth_failure() {
         assert!(matches!(error, Error::AuthRequired(_)), "{call}: {error:?}");
         assert!(error.to_string().contains(reason), "{call}: {error}");
     }
+}
+
+#[tokio::test]
+async fn check_in_has_no_credentials_that_could_be_rejected() {
+    let error = login_error("/checkin", Reply::new(401, "hunter2")).await;
+
+    let is_failure = matches!(
+        error,
+        Error::Http {
+            status: Some(401),
+            ..
+        }
+    );
+    assert!(is_failure, "{error:?}");
 }
 
 #[tokio::test]
@@ -651,6 +665,7 @@ async fn oauth_token_is_sent_only_once() {
         (Reply::new(503, "hunter2"), "http"),
         (Reply::new(429, "hunter2"), "rate_limited"),
         (Reply::new(403, "Error=BadAuthentication"), "auth_required"),
+        (Reply::new(401, "hunter2"), "auth_required"),
         (Reply::new(200, "Auth=hunter2"), "parse"),
         (page(200), "blocked_by_anti_bot"),
         (page(403), "blocked_by_anti_bot"),

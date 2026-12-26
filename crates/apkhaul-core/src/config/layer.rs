@@ -23,6 +23,8 @@ const GOOGLE_VARIABLES: [&str; 3] = ["GOOGLE_EMAIL", "GOOGLE_AAS_TOKEN", "GOOGLE
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(from = "File")]
 pub struct ConfigLayer {
+    /// The `sources` list.
+    pub sources: Option<Vec<String>>,
     /// The `[network]` table.
     pub network: NetworkLayer,
     /// The `[stores.<id>]` tables.
@@ -43,6 +45,7 @@ pub struct ConfigLayer {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, expecting = "a table")]
 struct File {
+    sources: Option<Vec<String>>,
     network: NetworkLayer,
     stores: Stores,
     repositories: BTreeMap<String, RepositoryLayer>,
@@ -51,6 +54,7 @@ struct File {
 impl From<File> for ConfigLayer {
     fn from(file: File) -> Self {
         Self {
+            sources: file.sources,
             network: file.network,
             stores: file.stores.common,
             repositories: file.repositories,
@@ -185,6 +189,7 @@ impl ConfigLayer {
                 store.proxy = None;
             }
         }
+        self.sources = upper.sources.or(self.sources);
         self.network = NetworkLayer {
             proxy: upper.network.proxy.or(self.network.proxy),
             connect_timeout_secs: upper
@@ -277,9 +282,11 @@ impl Environment {
             let value = value
                 .to_str()
                 .ok_or_else(|| Error::InvalidConfig(format!("{name} is not valid Unicode")))?;
+            let list = |value: &str| value.split(',').map(|it| it.trim().to_owned()).collect();
             let network = &mut env.layer.network;
             let google_play = &mut env.layer.google_play;
             match name.as_str() {
+                "APKHAUL_SOURCES" => env.layer.sources = Some(list(value)),
                 "APKHAUL_PROXY" => network.proxy = Some(parse(&name, value)?),
                 "APKHAUL_CONNECT_TIMEOUT_SECS" => {
                     network.connect_timeout_secs = Some(parse(&name, value)?);

@@ -216,8 +216,8 @@ impl Session {
             }
             refused = Some(token);
         }
-        Err(Error::AuthRequired(
-            "Uptodown refuses the token that it has just given to apkhaul".into(),
+        Err(unauthorized(
+            "Uptodown refuses the token that it has just given to apkhaul",
         ))
     }
 
@@ -254,9 +254,8 @@ impl Session {
             .body(body);
         let answer = self.fetch(request).await?;
         match answer.status {
-            StatusCode::UNAUTHORIZED => Err(Error::AuthRequired(
-                "Uptodown refuses the signature of apkhaul, which needs an update for this store"
-                    .into(),
+            StatusCode::UNAUTHORIZED => Err(unauthorized(
+                "Uptodown refuses the signature of apkhaul, which needs an update for this store",
             )),
             status if status.is_success() => {
                 Ok(json::parse::<Token>("token from Uptodown", &answer.body)?.token)
@@ -337,6 +336,15 @@ pub(super) fn data<T: DeserializeOwned>(answer: &Response) -> Result<Option<T>, 
 }
 
 const ANSWER: &str = "answer from Uptodown";
+
+/// This isn't an [`Error::AuthRequired`], because the user has no account here that they could correct.
+fn unauthorized(message: &str) -> Error {
+    Error::Http {
+        status: Some(StatusCode::UNAUTHORIZED.as_u16()),
+        message: message.to_owned(),
+        source: None,
+    }
+}
 
 /// The reason for a refusal. The text of the store isn't repeated, only its number.
 fn refusal(answer: &Response) -> Refused {

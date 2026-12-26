@@ -12,7 +12,7 @@ use tempfile::NamedTempFile;
 
 use super::file::{Archive, MAX_UNPACKED, Section};
 use crate::Result;
-use crate::tests::apk::{P256, SchemeSigner, V2, manifest, sign};
+use crate::tests::apk::{Apk, P256, SchemeSigner, V2, sign};
 use crate::tests::zip::Zip;
 
 fn file_with(content: &[u8]) -> NamedTempFile {
@@ -28,10 +28,8 @@ fn open(content: &[u8]) -> Result<Archive> {
 }
 
 /// An APK without native code.
-fn app(split: Option<&str>) -> Zip {
-    Zip::new()
-        .deflated("AndroidManifest.xml", manifest(split))
-        .stored("classes.dex", "code")
+fn app(split: Option<&'static str>) -> Zip {
+    split.map_or_else(Apk::default, Apk::split).zip()
 }
 
 fn signed(zip: &Zip) -> Vec<u8> {

@@ -72,8 +72,7 @@ impl Identity {
 impl Partial {
     /// Opens or creates the file and hashes what an earlier run left in it.
     pub(super) async fn open(dest: &Path, url: &Url, checksums: &[Checksum]) -> Result<Self> {
-        let path = with_suffix(dest, ".part");
-        let info_path = with_suffix(dest, ".part.info");
+        let [path, info_path] = part_paths(dest);
         let (file, handle) = open_locked(&path)?;
         let mut partial = Self {
             file: File::from_std(file),
@@ -89,7 +88,7 @@ impl Partial {
         let is_empty = content.map_err(failed("open", &partial.path))?.len() == 0;
         if let Err(error) = partial.recognize(is_empty).await {
             if is_empty && partial.is_in_place() {
-                remove_or_warn(&partial.path).await;
+                remove_or_warn(&partial.path);
             }
             return Err(error);
         }
@@ -152,6 +151,16 @@ impl Partial {
         }
     }
 
+    /// The file and its path, to read it.
+    ///
+    /// It is the same open file, because on Windows a lock also keeps out whoever opens the path again.
+    /// The position is shared too, so nothing may be written until the reader is done.
+    pub(super) async fn reader(&self) -> Result<(std::fs::File, PathBuf)> {
+        let file = self.file.try_clone().await;
+        let file = file.map_err(failed("read", &self.path))?;
+        Ok((file.into_std().await, self.path.clone()))
+    }
+
     pub(super) const fn len(&self) -> u64 {
         self.len
     }
@@ -212,12 +221,20 @@ impl Partial {
 
     /// Whether the path still leads to this file. Somebody may have replaced it meanwhile.
     fn is_in_place(&self) -> bool {
-        leads_to(&self.path, &self.handle)
+        self.is_at(&self.path)
+    }
+
+    /// Whether this path leads to this file.
+    pub(super) fn is_at(&self, path: &Path) -> bool {
+        leads_to(path, &self.handle)
     }
 
     /// Renames the file to `dest`. It stays locked meanwhile, so no other download can open it as
     /// a partial file and write to it afterwards.
-    pub(super) async fn publish(&self, dest: &Path, overwrite: bool) -> Result<()> {
+    ///
+    /// Neither this nor [`unpublish`](Self::unpublish) is `async`, so that whoever moves several files can't
+    /// be interrupted between them.
+    pub(super) fn publish(&self, dest: &Path, overwrite: bool) -> Result<()> {
         if !self.is_in_place() {
             let replaced = io::Error::new(ErrorKind::NotFound, "it was replaced meanwhile");
             return Err(failed("rename", &self.path)(replaced));
@@ -247,8 +264,15 @@ impl Partial {
                 });
             }
         }
-        remove_or_warn(&self.info_path).await;
+        remove_or_warn(&self.info_path);
         Ok(())
+    }
+
+    /// Deletes the file after it was published.
+    pub(super) fn unpublish(&self, dest: &Path) {
+        if self.is_at(dest) {
+            remove_or_warn(dest);
+        }
     }
 
     /// Deletes the file and what is known about it.
@@ -260,8 +284,8 @@ impl Partial {
         if let Err(error) = self.empty().await {
             tracing::warn!(%error, "can't empty {}", self.path.display());
         }
-        remove_or_warn(&self.info_path).await;
-        remove_or_warn(&self.path).await;
+        remove_or_warn(&self.info_path);
+        remove_or_warn(&self.path);
     }
 }
 
@@ -308,14 +332,17 @@ fn leads_to(path: &Path, handle: &same_file::Handle) -> bool {
         && same_file::Handle::from_path(path).is_ok_and(|found| found == *handle)
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut path = OsString::from(path);
-    path.push(suffix);
-    path.into()
+/// Where a download keeps its data until it is complete, and what it knows about them.
+pub(crate) fn part_paths(dest: &Path) -> [PathBuf; 2] {
+    [".part", ".part.info"].map(|suffix| {
+        let mut path = OsString::from(dest);
+        path.push(suffix);
+        path.into()
+    })
 }
 
-async fn remove_or_warn(path: &Path) {
-    match tokio::fs::remove_file(path).await {
+fn remove_or_warn(path: &Path) {
+    match std::fs::remove_file(path) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
             tracing::warn!(%error, "can't remove {}", path.display());
         }

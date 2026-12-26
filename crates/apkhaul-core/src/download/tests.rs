@@ -6,8 +6,11 @@ use std::time::Duration;
 use tempfile::TempDir;
 use url::Url;
 
-use super::{DownloadRequest, DownloadedFile, MAX_SIZE, Progress, ProgressCallback, download};
+use super::{
+    DownloadRequest, DownloadedFile, MAX_SIZE, Pending, Progress, ProgressCallback, download,
+};
 use crate::model::{ArtifactKind, Checksum, ChecksumAlgorithm, DownloadArtifact, DownloadUrl};
+use crate::tests::apk::Apk;
 use crate::tests::server::{Reply, Request, Server, client, config};
 use crate::{Error, Result};
 
@@ -681,14 +684,16 @@ async fn complete_partial_file_without_checksums_may_be_outdated() {
     assert_eq!(last.header("if-range"), Some("\"old\""));
 }
 
-/// Downloads everything, but a directory at the destination keeps the file from being renamed.
+/// Downloads everything, but a directory that appears at the destination meanwhile keeps the file
+/// from being renamed.
 async fn fail_to_publish(setup: &Setup, request: &DownloadRequest) {
     let request = DownloadRequest {
         overwrite: true,
         ..request.clone()
     };
-    fs::create_dir(setup.dest()).unwrap();
-    let result = setup.download(&request).await;
+    let dest = setup.dest();
+    let obstruct: ProgressCallback = Arc::new(move |_| fs::create_dir_all(&dest).unwrap());
+    let result = download(&client(&config("")), &request, Some(&obstruct)).await;
     assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
     fs::remove_dir(setup.dest()).unwrap();
     assert_eq!(setup.files(), ["app.apk.part", "app.apk.part.info"]);
@@ -783,7 +788,48 @@ async fn directory_is_not_overwritten() {
 
     assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
     assert_eq!(setup.files(), ["app.apk"]);
+    assert!(setup.server.requests().is_empty());
     assert_eq!(fs::read(setup.dest().join("file")).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn file_is_inspected_before_it_gets_to_the_destination() {
+    let apk = Apk::default().build();
+    let setup = Setup::with_replies(vec![Reply::new(200, apk.clone())]).await;
+    let mut pending = Pending::open(setup.request()).await.unwrap();
+    pending.fetch(&client(&config("")), None).await.unwrap();
+
+    let package = pending.inspect(ArtifactKind::Apk).await.unwrap();
+
+    assert_eq!(package.package_id.as_str(), "org.example.app");
+    assert_eq!(setup.files(), ["app.apk.part", "app.apk.part.info"]);
+    let second = Pending::open(setup.request()).await;
+    assert!(second.is_err(), "it isn't locked anymore");
+    pending.publish().unwrap();
+    assert_eq!(setup.files(), ["app.apk"]);
+    // It stays locked until then, and nobody else can read a locked file on Windows.
+    drop(pending);
+    assert!(fs::read(setup.dest()).unwrap() == apk);
+}
+
+#[tokio::test]
+async fn published_file_is_removed_again_unless_it_was_replaced() {
+    let setup = Setup::new(flaky(&[], None)).await;
+    for is_replaced in [false, true] {
+        let mut pending = Pending::open(setup.request()).await.unwrap();
+        pending.fetch(&client(&config("")), None).await.unwrap();
+        pending.publish().unwrap();
+        if is_replaced {
+            fs::remove_file(setup.dest()).unwrap();
+            fs::write(setup.dest(), "mine").unwrap();
+        }
+
+        pending.unpublish();
+
+        assert_eq!(setup.dest().exists(), is_replaced);
+    }
+    assert_eq!(fs::read(setup.dest()).unwrap(), b"mine");
+    assert_eq!(setup.files(), ["app.apk"]);
 }
 
 #[test]

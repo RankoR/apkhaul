@@ -502,9 +502,8 @@ fn read(response: Response) -> Result<Option<Vec<u8>>> {
     };
     let what = match refusal.error.as_str() {
         "not_found" if status == StatusCode::NOT_FOUND => return Ok(None),
-        "access_denied" | "insufficient_scope" => {
-            return Err(Error::AuthRequired("TapTap wants a login".into()));
-        }
+        // This isn't an `AuthRequired`, because no option could name an account.
+        "access_denied" | "insufficient_scope" => "wants a login, which apkhaul can't do",
         "forbidden" if refusal.wants_update() => {
             "doesn't accept this version of its client anymore, so apkhaul needs an update for TapTap"
         }

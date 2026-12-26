@@ -48,6 +48,21 @@ pub struct ResolveQuery {
 }
 
 impl ResolveQuery {
+    /// Checks the form of the region and the locale without asking a store.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Parse`] if one is malformed.
+    pub fn validate(&self) -> Result<()> {
+        self.country()?;
+        match &self.locale {
+            Some(locale) if normalized_locale(locale).is_none() => {
+                Err(Error::Parse(format!("invalid locale {locale:?}")))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The region as a country code in capital letters.
     ///
     /// # Errors

@@ -5,8 +5,8 @@ use super::super::app;
 use super::{assert_invalid, assert_malformed, assert_unsupported, sorted, verify_bytes};
 use crate::archive::signature::Signers;
 use crate::tests::apk::{
-    Edit, Key, P256, P384, P521, RSA, SchemeSigner, V2, V3, V3_1, edited_proof_of_rotation,
-    insert_block, proof_of_rotation, sign,
+    Edit, Key, P256, P384, P521, PROOF_OF_ROTATION, RSA, SchemeSigner, V2, V3, V3_1,
+    edited_proof_of_rotation, insert_block, proof_of_rotation, sign,
 };
 use crate::tests::zip::{Zip, le32};
 use crate::{Error, Result};
@@ -17,7 +17,6 @@ const ECDSA_SHA256: u32 = 0x0201;
 const VERITY: u32 = 0x0421;
 
 const STRIPPING_PROTECTION: u32 = 0xbeef_f00d;
-const PROOF_OF_ROTATION: u32 = 0x3ba0_6f8c;
 const ROTATION_MIN_SDK: u32 = 0x559f_8b02;
 const LATEST: u32 = i32::MAX as u32;
 
@@ -356,11 +355,17 @@ fn malformed_proof_of_rotation_is_an_error() {
 
     // Nothing verifies the certificate of the first key, because it is where trust begins.
     let first_certificate = 4 + 4 + 4 + 4..4 + 4 + 4 + 4 + RSA.certificate.len();
+    let signed_len = u32::from_le_bytes(proof[8..12].try_into().unwrap()) as usize;
+    let capabilities = 12 + signed_len..12 + signed_len + 4;
     for position in 0..proof.len() {
         let mut damaged = proof.clone();
         damaged[position] ^= 0x41;
         match with_proof(damaged) {
             Ok(signers) if first_certificate.contains(&position) => {
+                assert_eq!(signers.current, expected.current);
+            }
+            // Only the current signer vouches for these.
+            Ok(signers) if capabilities.contains(&position) => {
                 assert_eq!(signers.current, expected.current);
             }
             Ok(signers) => assert_eq!(signers, expected, "{position}"),

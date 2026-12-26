@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 
-use crate::model::{Abi, Checksum, PackageId, VersionQuery};
+use crate::model::{Abi, Checksum, PackageId, TrustLevel, VersionQuery};
 
 #[cfg(test)]
 mod tests;
@@ -55,7 +55,18 @@ pub enum Error {
         region: Option<String>,
     },
 
-    /// The store or the proxy needs credentials, or it rejected the ones it got.
+    /// The store or its release is less trusted than requested.
+    #[error("the trust level is {level}, but at least {minimum} is required")]
+    Untrusted {
+        /// Level of the release, or the highest one that the store can have.
+        level: TrustLevel,
+        /// Requested level.
+        minimum: TrustLevel,
+    },
+
+    /// The store or the proxy needs credentials that the user can configure, or it rejected those.
+    ///
+    /// A store that rejects what apkhaul itself signs in with isn't this, but an [`Http`](Self::Http).
     #[error("authentication required: {0}")]
     AuthRequired(String),
 
@@ -91,6 +102,10 @@ pub enum Error {
     /// A signature is invalid, or the file is signed by someone else.
     #[error("signature mismatch: {0}")]
     SignatureMismatch(String),
+
+    /// A file is another package, version, or build than the store said.
+    #[error("not the requested package: {0}")]
+    PackageMismatch(String),
 
     /// The store or the file format can't do what was asked.
     #[error("not supported: {0}")]
@@ -138,12 +153,14 @@ impl Error {
             Self::VersionNotFound { .. } => "version_not_found",
             Self::ArchNotAvailable { .. } => "arch_not_available",
             Self::RegionNotAvailable { .. } => "region_not_available",
+            Self::Untrusted { .. } => "untrusted",
             Self::AuthRequired(_) => "auth_required",
             Self::RateLimited { .. } => "rate_limited",
             Self::BlockedByAntiBot => "blocked_by_anti_bot",
             Self::ChecksumMismatch { .. } => "checksum_mismatch",
             Self::SizeMismatch { .. } => "size_mismatch",
             Self::SignatureMismatch(_) => "signature_mismatch",
+            Self::PackageMismatch(_) => "package_mismatch",
             Self::Unsupported(_) => "unsupported",
             Self::InvalidConfig(_) => "invalid_config",
             Self::Http { .. } => "http",

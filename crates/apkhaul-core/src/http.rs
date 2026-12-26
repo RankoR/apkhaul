@@ -137,12 +137,13 @@ impl HttpClient {
     /// # Errors
     ///
     /// - [`Error::RateLimited`] for `429`
-    /// - [`Error::AuthRequired`] for `401`, and if the proxy rejects the credentials
+    /// - [`Error::AuthRequired`] if the proxy rejects the credentials
     /// - [`Error::BlockedByAntiBot`] for a challenge page of Cloudflare
     /// - [`Error::Http`] for any other status except a success and `304 Not Modified`, for a
     ///   failed request, and for a response that is too long or can't be unpacked
     ///
-    /// What `403` and `404` mean depends on the store, so the adapter has to translate them.
+    /// What `401`, `403`, and `404` mean depends on the store, so the adapter has to translate them. In
+    /// particular, only the adapter knows whether the user can have an account there.
     pub async fn fetch(&self, request: RequestBuilder, max_len: usize) -> Result<Response> {
         self.fetch_with_refusals(request, max_len, &[]).await
     }
@@ -392,8 +393,7 @@ fn status_error(response: &reqwest::Response) -> Option<Failure> {
     let origin = response.url().origin().ascii_serialization();
     let error = match status {
         StatusCode::TOO_MANY_REQUESTS => Error::RateLimited { retry_after },
-        StatusCode::UNAUTHORIZED => Error::AuthRequired(format!("{origin} answered {status}")),
-        StatusCode::PROXY_AUTHENTICATION_REQUIRED => proxy_auth_required(),
+        _ if is_from_proxy(status, response.url()) => proxy_auth_required(),
         _ => Error::Http {
             status: Some(status.as_u16()),
             message: format!("{origin} answered {status}"),
@@ -406,6 +406,12 @@ fn status_error(response: &reqwest::Response) -> Option<Failure> {
             StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
         );
     Some(Failure::new(error, transient).retry_after(retry_after))
+}
+
+/// Whether the proxy wants other credentials. Over https, only the server itself can answer a request, so
+/// that is an error of the store: the proxy would have refused the tunnel.
+fn is_from_proxy(status: StatusCode, url: &Url) -> bool {
+    status == StatusCode::PROXY_AUTHENTICATION_REQUIRED && url.scheme() == "http"
 }
 
 fn check_redirect(previous: &[Url], next: &Url) -> Result<(), &'static str> {

@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use super::{app, manifest};
+use super::app;
 use crate::archive::{Abis, matching_abis, remote_abis, remote_abis_of_artifacts};
 use crate::model::{Abi, ArtifactKind, DownloadArtifact, DownloadUrl};
+use crate::tests::apk::manifest;
 use crate::tests::server::{Reply, Request, Server, client, config, part, range};
 use crate::tests::zip::Zip;
 use crate::{Error, Result};
@@ -345,7 +346,7 @@ async fn incomplete_answer_is_requested_again() {
 #[tokio::test]
 async fn failed_request_is_an_error() {
     // Only 200 can stand for the whole file.
-    for status in [202, 204, 304, 404, 503] {
+    for status in [202, 204, 304, 401, 404, 503] {
         let server = Server::start(move |_, _| Reply::new(status, "")).await;
         let result = ask(&server).await;
         assert!(
@@ -353,10 +354,6 @@ async fn failed_request_is_an_error() {
             "{status}: {result:?}"
         );
     }
-
-    let server = Server::start(|_, _| Reply::new(401, "")).await;
-    let result = ask(&server).await;
-    assert!(matches!(result, Err(Error::AuthRequired(_))), "{result:?}");
 
     let server = Server::start(|_, _| Reply::new(429, "")).await;
     let result = ask(&server).await;

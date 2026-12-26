@@ -211,7 +211,8 @@ impl FDroid {
         if let Some((Some(etag), _)) = &cached {
             request = request.header(IF_NONE_MATCH, etag);
         }
-        let response = self.client.fetch(request, MAX_JAR).await?;
+        let response = self.client.fetch(request, MAX_JAR).await;
+        let response = response.map_err(|error| self.repository.explain(address, error))?;
         match (response.status, cached) {
             (StatusCode::NOT_MODIFIED, Some((_, content))) => Ok(Loaded {
                 content,
@@ -277,7 +278,10 @@ impl FDroid {
 
         let url = index::file_url(address, &file.name)?;
         let request = self.client.request(Method::GET, url.expose().clone());
-        let content = self.client.fetch(request, limit).await?.body;
+        let response = self.client.fetch(request, limit).await;
+        let content = response
+            .map_err(|error| self.repository.explain(address, error))?
+            .body;
         let (content, index) = blocking(move || {
             let index = Index::parse_v2(&content, &file)?;
             Ok((content, index))
