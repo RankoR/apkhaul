@@ -1,29 +1,124 @@
 # apkhaul
 
-Multi-source Android APK/XAPK downloader (Rust library and CLI).
+apkhaul downloads free Android packages by their package ID. It asks one store after another, takes the package from the first one that has it, and checks every file before it puts it in its place. It is a command-line program and a Rust library, `apkhaul-core`.
 
-*Work in progress.*
+It knows F-Droid and other F-Droid repositories, Google Play, Samsung Galaxy Store, Xiaomi GetApps, Aptoide, APKPure, TapTap, Tencent MyApp, and Uptodown. [Stores](https://github.com/RankoR/apkhaul/blob/main/docs/stores.md) says what each of them can do and how far it is trusted.
 
-## Scope
+```console
+$ apkhaul download org.fdroid.fdroid
+org.fdroid.fdroid: from f-droid (verified_official), version 2.0.3
+  version code 2000053, arm64-v8a, armeabi-v7a, x86, x86_64, signed by sha256:43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab
+  ./org.fdroid.fdroid-2.0.3-2000053-arm64-v8a+armeabi-v7a+x86+x86_64-f-droid.apk
+```
 
-`apkhaul` fetches free Android packages by package ID across multiple stores and repositories without tying downloads to a single source.
+## Installation
 
-Planned sources:
-- F-Droid (including third-party repositories such as IzzyOnDroid)
-- Google Play
-- APKPure
-- Aptoide
-- Uptodown
-- Samsung Galaxy Store
-- Tencent MyApp
-- Xiaomi GetApps
-- TapTap
+### Archives
 
-## Order of the stores
+Each [release](https://github.com/RankoR/apkhaul/releases) has an archive for these systems:
 
-A download takes the first store that has the package and whose files pass all checks. Unless the configuration lists other `sources`, the order is `f-droid`, `izzyondroid`, `guardianproject`, the F-Droid repositories that you added, `galaxy-store`, `aptoide`, `google-play` if a token is configured, `xiaomi-getapps`, `apkpure`, `tencent-myapp`, and `taptap`. Files from the last three don't count as trusted, so they are skipped unless you accept a lower trust level.
+| System | Archive |
+| --- | --- |
+| Linux with glibc 2.34 or newer, such as Debian 12, Ubuntu 22.04, or RHEL 9 | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
+| Any other Linux on x86_64 | `x86_64-unknown-linux-musl` |
+| macOS | `aarch64-apple-darwin`, `x86_64-apple-darwin` |
+| Windows | `x86_64-pc-windows-msvc` |
 
-Two stores are used only if you name them: `uptodown`, because of its terms (see the disclaimer), and `microg`, because it has packages with the names of Google's own, such as `com.google.android.gms`, but signed with another key.
+Unpack it and put `apkhaul` into a directory in your `PATH`. On Linux, it needs the CA certificates of the system, which are usually in the package `ca-certificates`. macOS may refuse to start it, because Apple hasn't notarized it. `xattr -d com.apple.quarantine apkhaul` allows it.
+
+With the [GitHub CLI](https://cli.github.com), you can check that an archive was built from this repository:
+
+```sh
+gh attestation verify apkhaul-*.tar.gz --repo RankoR/apkhaul
+```
+
+`SHA256SUMS` only shows that a download is complete.
+
+### Docker
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" -v apkhaul-cache:/cache \
+  ghcr.io/rankor/apkhaul download org.fdroid.fdroid
+```
+
+Downloads go to `/data`, and `/cache` keeps the indexes of the F-Droid repositories for the next run. A configuration file belongs at `/config/apkhaul/config.toml`. The image has a tag for each version, `latest` for the newest release, and `edge` for the current state of `main`.
+
+### From source
+
+This needs Rust 1.89 or newer and a C compiler:
+
+```sh
+git clone https://github.com/RankoR/apkhaul
+cargo install --locked --path apkhaul/crates/apkhaul-cli
+```
+
+`cargo install --git` doesn't work, because the repository uses SHA-256 for its Git objects and cargo doesn't support that. The same goes for a Git dependency on `apkhaul-core`.
+
+## Usage
+
+```sh
+# A certain version, by its versionName or its versionCode
+apkhaul download org.fdroid.fdroid@2.0.2
+apkhaul download org.fdroid.fdroid@code:2000052
+
+# A build for one of these ABIs, the first one if possible
+apkhaul download org.fdroid.fdroid --abi arm64-v8a,armeabi-v7a
+
+# Only from these stores, in this order
+apkhaul download org.fdroid.fdroid --sources izzyondroid,f-droid
+
+# Many packages, with a directory for each
+apkhaul download --batch packages.toml --output-dir apks \
+  --filename-template '{package}/{version_name}-{version_code}-{abi}-{source}'
+
+# The versions in all stores that can list them
+apkhaul versions org.fdroid.fdroid
+
+# The stores, and which of them are asked
+apkhaul sources
+
+# What a file is, and who signed it
+apkhaul verify app.apk
+```
+
+`apkhaul help download` explains all options. If a download is interrupted, the next run continues it. Existing files stay as they are unless you add `--overwrite`.
+
+[Configuration](https://github.com/RankoR/apkhaul/blob/main/docs/config.md) describes the configuration file and the environment variables, and also lists of packages, names of files, JSON output, and exit codes.
+
+### Stores that need your consent
+
+- `apkpure`, `tencent-myapp`, and `taptap` don't show where their files come from. They are used only with `--allow-untrusted`.
+- `google-play` needs a Google account. Its section in [Stores](https://github.com/RankoR/apkhaul/blob/main/docs/stores.md#google-play) says how to set it up.
+- `microg` and `uptodown` are used only if you name them in `--sources` or the option `sources`, `uptodown` also only with `--allow-untrusted`. [Stores](https://github.com/RankoR/apkhaul/blob/main/docs/stores.md#order) says why.
+
+## What is checked
+
+A file from any store has to pass these checks. Otherwise, it is removed, and the next store is asked:
+
+- It has the size and the checksum that the store names, as far as it names them.
+- Every APK has a valid signature.
+- The package ID and the `versionCode` are what you asked for and what the store named.
+- If you asked for a `versionName`, the package has it. If only the store calls the version so, a warning says that. If you asked for none, it isn't compared: the name of the file has the `versionName` of the store, and the output has that of the package.
+- With `--abi`, the package runs on one of these ABIs. Nothing else is checked about them: the name of the file has the ABIs that the store names, and the output has those of the package.
+
+A valid signature shows that nobody has changed the APK since it was signed, not who signed it. How much the rest is worth depends on the store: F-Droid repositories sign a list with the checksums of all files, and apkhaul verifies that too. For all other stores, you rely on what the store says. `--min-trust verified_official` leaves them out.
+
+If you know the signer, you don't have to rely on the store. A package from anybody else is then refused:
+
+```sh
+# The same signer as that of a file you trust, for example for an update
+apkhaul download org.fdroid.fdroid --match-signer installed.apk
+
+# SHA-256 of the certificate, for example from the website of the developer
+apkhaul download org.fdroid.fdroid \
+  --expected-signer 43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab
+```
+
+These things are not checked:
+
+- Expansion files (OBB), `.dm` files, and everything in an XAPK besides its APKs have no signature. Not even an expected signer says anything about them. The output marks such files.
+- A store can offer an outdated version. The signer is the same then, so an expected signer doesn't show that.
+- apkhaul doesn't look for malware.
 
 ## Disclaimer
 
@@ -31,6 +126,8 @@ This tool is intended for free apps, archival, security research, and compatibil
 
 The terms of Uptodown forbid downloads by programs like this one, which also registers made-up devices there to see the list of versions. You use this store at your own risk.
 
+To report a vulnerability, or to ask for a change as the operator of a store, see [Security](https://github.com/RankoR/apkhaul/blob/main/SECURITY.md).
+
 ## License
 
-Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)). A few values come from other projects, see [THIRD_PARTY_LICENSES.md](crates/apkhaul-core/THIRD_PARTY_LICENSES.md).
+Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)). A few values come from other projects, see [THIRD_PARTY_LICENSES.md](https://github.com/RankoR/apkhaul/blob/main/crates/apkhaul-core/THIRD_PARTY_LICENSES.md).
