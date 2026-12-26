@@ -95,7 +95,7 @@ For a [built-in repository](stores.md#f-droid-repositories), only `url` and `mir
 
 ## Cache
 
-The indexes of the F-Droid repositories and a random secret for [Uptodown](stores.md#uptodown) are kept in `apkhaul` in `%LOCALAPPDATA%` on Windows, and in `$XDG_CACHE_HOME` or `~/.cache` on other systems. You can delete this directory at any time.
+The indexes of the F-Droid repositories and a random secret for [Uptodown](stores.md#uptodown) are kept in `apkhaul` in `%LOCALAPPDATA%` on Windows, and in `$XDG_CACHE_HOME` or `~/.cache` on other systems. You can delete this directory at any time. The [local list of signers](stores.md#local-list) is somewhere else, because without it other things are checked.
 
 ## Lists of packages
 
@@ -201,6 +201,8 @@ This prints the package IDs with the developers:
 apkhaul search deutsche bahn --region DE --locale de --format json |
   jq -r '.results[] | "\(.package_id) \(.developer)"'
 ```
+
+`signers update` prints the `path` of the local list, the time when it was `built` in seconds since 1970, how many `apps` it has, and whether it `is_new` or was there already.
 
 `verify` prints what the file says about itself, its signers, and its SHA-256. `sources` has a list `sources`. In it, `vouches_for_signer` says that the packages of a store aren't compared with Google Play, and an F-Droid repository has a `repository` with its `server`, `mirrors`, and `fingerprint`. Of the addresses, only the servers are shown, because the rest can be secret. A command that fails without a result prints `{"error": {"kind": "...", "message": "..."}}`.
 

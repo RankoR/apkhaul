@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use args::{AuthCommand, Cli, Command};
+use args::{AuthCommand, Cli, Command, SignersCommand};
 use output::{Exit, Failure};
 
 #[tokio::main]
@@ -46,6 +46,9 @@ async fn run(cli: Cli) -> Result<Exit, Failure> {
         Command::Sources => format.print(&commands::sources::sources(&config)?)?,
         Command::Auth(AuthCommand::GooglePlay { email }) => {
             format.print(&commands::auth::google_play(&config, &email).await?)?;
+        }
+        Command::Signers(SignersCommand::Update) => {
+            format.print(&commands::signers::update(&config, output).await?)?;
         }
         Command::Verify { file, signer } => {
             let signer = signer.pin().await?;

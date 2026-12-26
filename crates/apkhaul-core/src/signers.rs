@@ -6,6 +6,7 @@
 
 mod google_play;
 mod list;
+mod update;
 
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,7 @@ use crate::model::{Checksum, PackageId};
 
 pub use google_play::GooglePlaySigners;
 pub use list::SignerList;
+pub use update::{ListUpdate, ListUpdater};
 
 /// Where it is from which signers Google Play shows for an app.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

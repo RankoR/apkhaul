@@ -754,6 +754,7 @@ fn damaged_local_list_of_signers_is_an_error_before_any_request() {
     assert_eq!(run.json()["error"]["kind"], "signature_mismatch");
     let path = list.to_str().unwrap();
     assert!(run.stderr.contains(path), "{run:?}");
+    assert!(run.stderr.contains("apkhaul signers update"), "{run:?}");
     assert!(downloaded.is_empty());
     assert!(setup.servers[0].requests().is_empty());
 }

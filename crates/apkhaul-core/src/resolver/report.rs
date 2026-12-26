@@ -1,12 +1,13 @@
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
 use super::known_signer::SignerCheck;
 use crate::Error;
 use crate::archive::PackageInfo;
 use crate::model::{ArtifactKind, Checksum, PackageId, TrustLevel, VersionInfo};
+use crate::text::serialize_path;
 
 /// What was downloaded, from where, and which stores couldn't deliver it.
 #[derive(Debug, Serialize)]
@@ -53,11 +54,6 @@ pub struct DownloadedArtifact {
     pub signature: SignatureCoverage,
     /// What the file says about itself, unless it is one without a signature.
     pub package: Option<PackageInfo>,
-}
-
-/// The usual form of a path fails if it isn't Unicode, and then the whole report would be lost.
-fn serialize_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(&path.display())
 }
 
 /// What the signature of the developer covers. Nothing but the store vouches for the rest.

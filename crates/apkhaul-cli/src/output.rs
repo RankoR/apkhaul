@@ -95,6 +95,14 @@ impl Failure {
         }
     }
 
+    /// The same failure with what to do about it.
+    pub fn with_advice(self, advice: &str) -> Self {
+        Self {
+            message: format!("{}; {advice}", self.message),
+            ..self
+        }
+    }
+
     /// The same failure for something that works, but has nothing good to say.
     pub fn rejected(self) -> Self {
         Self {

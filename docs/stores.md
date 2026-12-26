@@ -68,12 +68,14 @@ F-Droid repositories and `google-play` vouch for the signer of a package themsel
 
 ### Local list
 
-[android-app-signers](https://github.com/RankoR/android-app-signers) publishes a signed list of the signers that Google Play has shown for about 600,000 apps. If this computer has it, apkhaul looks there first:
+[android-app-signers](https://github.com/RankoR/android-app-signers) publishes a signed list of the signers that Google Play has shown for about 600,000 apps. `apkhaul signers update` downloads it, about 30 MB. From then on, apkhaul looks there first:
 
 - If the list has the signer of the package, Google isn't asked and learns nothing.
 - If the list doesn't have the app or has another signer for it, Google Play is asked. An app can be new, or can have changed since. If Google Play can't be asked or doesn't have the app anymore, the signer in the list still counts, and a package with another one is refused.
 
-The list is the file `apkhaul/signers.bin` in `%APPDATA%` on Windows, and in `$XDG_DATA_HOME` or `~/.local/share` on other systems. Its signature is checked each time. A damaged list is an error, because without it a wrong signer could go unnoticed.
+The list is the file `apkhaul/signers.bin` in `%APPDATA%` on Windows, and in `$XDG_DATA_HOME` or `~/.local/share` on other systems. Its signature is checked each time. A damaged list is an error, because without it a wrong signer could go unnoticed. `apkhaul signers update` replaces it, and if you delete it, apkhaul does without.
+
+A new list is published each week. `apkhaul signers update` asks GitHub for the beginning of the newest one, and downloads it only if it is newer than yours. It has to be signed with the key that is built into apkhaul, and an older one is refused. The request says nothing about your apps. It uses the shared [proxy and timeouts](config.md#options).
 
 ### Expected signer
 

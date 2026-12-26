@@ -191,8 +191,13 @@ impl Pending {
     /// Does what [`inspect`](crate::archive::inspect) does, but before the file is published.
     /// The file must be what this kind says.
     pub(crate) async fn inspect(&self, kind: ArtifactKind) -> Result<PackageInfo> {
-        let (file, path) = self.partial.reader().await?;
+        let (file, path) = self.reader().await?;
         inspect_open(file, path, kind).await
+    }
+
+    /// The file and its path, to read it before it is published. See [`Partial::reader`].
+    pub(crate) async fn reader(&self) -> Result<(std::fs::File, PathBuf)> {
+        self.partial.reader().await
     }
 
     /// Moves the file to its destination.

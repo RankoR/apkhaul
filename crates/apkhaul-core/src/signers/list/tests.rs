@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{HEADER_LEN, MAX_LEN, NAME_LEN, SIGNATURE_LEN, SignerList};
+use super::{HEADER_LEN, MAX_LEN, NAME_LEN, SIGNATURE_LEN, SignerList, YEAR_10000};
 use crate::model::Checksum;
 use crate::signers::{SignerLookup, SignerSource};
 use crate::tests::signer_list::{list, public_key, sign, unsigned};
@@ -97,6 +97,8 @@ fn only_the_publisher_can_sign_a_list() {
 #[test]
 fn signed_list_with_a_wrong_format_is_refused() {
     let count_of = |count: u32| changed(|list| list[12..16].copy_from_slice(&count.to_be_bytes()));
+    let built_in = |time: u64| changed(|list| list[16..24].copy_from_slice(&time.to_be_bytes()));
+    assert!(parse(built_in(YEAR_10000 - 1)).is_ok());
     let move_first_to_end = |list: &mut Vec<u8>| {
         let names = &mut list[HEADER_LEN..HEADER_LEN + APPS.len() * NAME_LEN];
         names.rotate_left(NAME_LEN);
@@ -108,6 +110,7 @@ fn signed_list_with_a_wrong_format_is_refused() {
         (changed(|list| list[11] = 2), "can't read"),
         (changed(|list| list[8] = 1), "can't read"),
         (changed(|list| list[16] = 0xff), "impossible date"),
+        (built_in(YEAR_10000), "impossible date"),
         (count_of(3), "another length"),
         (count_of(5), "another length"),
         (count_of(u32::MAX), "another length"),
