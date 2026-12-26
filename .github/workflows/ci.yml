@@ -150,7 +150,7 @@ jobs:
       - name: Find out whether to try a release build
         id: release
         run: |
-          pattern='^(\.dockerignore|\.github/.*|Cargo\.(lock|toml)|Dockerfile|crates/[^/]*/Cargo\.toml|rust-toolchain\.toml)$'
+          pattern='^(\.dockerignore|\.github/(third-party-licenses\.py|workflows/(build|ci)\.yml)|Cargo\.(lock|toml)|Dockerfile|crates/[^/]*/Cargo\.toml|rust-toolchain\.toml)$'
           changed=$(git diff --no-renames --name-only HEAD^1 HEAD)
           release=false
           # A push to main needs one for the image `edge`.
