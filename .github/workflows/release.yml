@@ -137,5 +137,14 @@ jobs:
             *-*) kind=--prerelease ;;
             *) kind= ;;
           esac
+          notes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" --raw-field tag_name="$GITHUB_REF_NAME" --jq .body)
+          # GitHub credits every change to its author. Keep that only for outside contributors.
+          insider="@($GITHUB_REPOSITORY_OWNER|[^ ]+\[bot\])"
+          notes=$(sed --regexp-extended \
+            --expression="s,^(\* .*) by $insider in https://[^ ]+/pull/([0-9]+)$,\1 (#\3)," \
+            --expression="/^\* $insider made their first contribution in /d" <<< "$notes")
+          # The section can be empty now.
+          notes=$(sed --null-data 's/## New Contributors\n\n//' <<< "$notes")
           # Without --latest, GitHub would show a fix for an old version as the latest release.
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest="$LATEST" $kind archives/*
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "$notes" \
+            --latest="$LATEST" $kind archives/*
