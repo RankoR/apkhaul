@@ -43,7 +43,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends musl-tools
-      - run: cargo build --release --locked --package apkhaul-cli
+      - run: cargo build --release --locked --package apkhaul
       - run: '"target/$CARGO_BUILD_TARGET/release/apkhaul" --version'
       - name: Check that the program needs no runtime library
         if: endsWith(matrix.target, '-msvc')

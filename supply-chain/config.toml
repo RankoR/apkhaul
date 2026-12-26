@@ -13,6 +13,12 @@ url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
 [imports.mozilla]
 url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 
+[policy.apkhaul]
+audit-as-crates-io = false
+
+[policy.apkhaul-core]
+audit-as-crates-io = false
+
 [[exemptions.alloc-no-stdlib]]
 version = "3.0.0"
 criteria = "safe-to-deploy"

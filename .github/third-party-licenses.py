@@ -31,7 +31,7 @@ def license_files(package):
 def main(target):
     tree = cargo(
         "tree",
-        "--package=apkhaul-cli",
+        "--package=apkhaul",
         "--edges=normal,no-proc-macro",
         "--prefix=none",
         "--format={p}",

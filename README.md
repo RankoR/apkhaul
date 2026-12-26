@@ -48,6 +48,14 @@ Downloads go to `/data`, and `/cache` keeps the indexes of the F-Droid repositor
 This needs Rust 1.89 or newer and a C compiler:
 
 ```sh
+cargo install --locked apkhaul
+```
+
+The library is the crate [`apkhaul-core`](https://docs.rs/apkhaul-core).
+
+For the current state of `main`, clone the repository:
+
+```sh
 git clone https://github.com/RankoR/apkhaul
 cargo install --locked --path apkhaul/crates/apkhaul-cli
 ```
