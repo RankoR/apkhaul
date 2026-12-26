@@ -4,6 +4,7 @@ pub mod auth;
 pub mod download;
 mod packages;
 pub mod search;
+pub mod signers;
 pub mod sources;
 pub mod verify;
 pub mod versions;

@@ -179,11 +179,11 @@ The `status` of a `signer_check` is one of these:
 
 - `expected`: it is the one that the command line or the list of packages named.
 - `vouched`: the store vouches for it.
-- `match`: Google Play shows the same one.
-- `mismatch`: Google Play shows the ones in `known` instead, and `--ignore-signer-mismatch` was given.
-- `not_listed`: Google Play doesn't have the app.
+- `match`: Google Play shows the same one. `source` is `local_list` if that is from the [local list](stores.md#local-list), or else `google_play`.
+- `mismatch`: Google Play shows the ones in `known` instead, and `--ignore-signer-mismatch` was given. It has a `source` too. If that is `local_list` and Google Play was asked too, `error` says why it didn't confirm that.
+- `not_listed`: Google Play doesn't have the app. If the `source` is `local_list`, only this list doesn't have it, and `signers.google_play` is `false`.
 - `lookup_failed`: Google Play couldn't be asked, or its answer couldn't be read. It has an `error`.
-- `off`: `signers.google_play` is `false`.
+- `off`: `signers.google_play` is `false`, and there is no local list.
 
 The `signature` of a file says what the signature of the APKs covers: `file`, `apks_inside` for an XAPK, or `nothing`.
 

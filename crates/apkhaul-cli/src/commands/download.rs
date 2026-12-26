@@ -12,10 +12,11 @@ use apkhaul_core::resolver::{
     DownloadReport, DownloadedArtifact, DownloadedVariant, EventCallback, PackageRequest,
     PassedOver, SignatureCoverage, SignerCheck, path_key,
 };
-use apkhaul_core::signers;
+use apkhaul_core::signers::{self, SignerSource};
 
 use super::packages::{Report, for_each, with_stores};
 use super::shown_abis;
+use super::signers::local_list;
 use crate::args::DownloadArgs;
 use crate::output::{Exit, Failure, Output, Text};
 
@@ -30,9 +31,9 @@ pub async fn download(
     args.search.validate()?;
     let packages = with_stores(config, args.packages()?)?;
     let signer = args.signer.pin().await?;
-    let known_signers = signers::open(config)?;
+    let known_signers = signers::open(config, local_list().await?)?;
     let packages = packages.into_iter().map(|(package, resolver)| {
-        let resolver = resolver.with_signer_lookup(known_signers.clone());
+        let resolver = resolver.with_signer_lookups(known_signers.clone());
         (package, resolver)
     });
     // Replacing an existing file must not mean one that this run has just downloaded.
@@ -99,12 +100,22 @@ fn mixed_up(files: &[DownloadedArtifact]) -> Option<String> {
 /// Says why the signer can be the wrong one, unless that is normal.
 fn unconfirmed(report: &DownloadReport) -> Option<String> {
     match &report.signer_check {
-        SignerCheck::Mismatch { known } => {
+        SignerCheck::Mismatch {
+            source,
+            known,
+            error,
+        } => {
             let known: Vec<_> = known.iter().map(ToString::to_string).collect();
-            Some(format!(
-                "Google Play shows another signer: {}",
-                known.join(" or ")
-            ))
+            let shown = match source {
+                SignerSource::LocalList => "the local list of signers has another one for the app",
+                SignerSource::GooglePlay => "Google Play shows another signer",
+            };
+            let unconfirmed = match error {
+                None => String::new(),
+                Some(Error::NotFound(_)) => ", and Google Play doesn't have it now".to_owned(),
+                Some(error) => format!(", and asking Google Play failed: {}", describe(error)),
+            };
+            Some(format!("{shown}: {}{unconfirmed}", known.join(" or ")))
         }
         SignerCheck::LookupFailed { error } => Some(format!(
             "nothing confirms the signer, because the lookup on Google Play failed: {}",
@@ -159,11 +170,20 @@ impl Text for DownloadReport {
             "from {} ({}), version {name}",
             self.source, self.trust_level
         )];
-        lines.extend(match self.signer_check {
-            SignerCheck::Match => Some("  Google Play shows the same signer".to_owned()),
-            SignerCheck::NotListed => Some(
-                "  Google Play doesn't have the app, so nothing confirms the signer".to_owned(),
-            ),
+        lines.extend(match &self.signer_check {
+            SignerCheck::Match { source } => Some(match source {
+                SignerSource::LocalList => "  the signer is the one in the local list".to_owned(),
+                SignerSource::GooglePlay => "  Google Play shows the same signer".to_owned(),
+            }),
+            SignerCheck::NotListed { source } => {
+                let who = match source {
+                    SignerSource::LocalList => "the local list of signers",
+                    SignerSource::GooglePlay => "Google Play",
+                };
+                Some(format!(
+                    "  {who} doesn't have the app, so nothing confirms the signer"
+                ))
+            }
             // The other two are warnings, and the rest is what the user or the configuration has said.
             _ => None,
         });

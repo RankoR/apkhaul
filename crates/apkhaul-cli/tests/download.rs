@@ -740,6 +740,25 @@ fn a_repository_vouches_for_the_signer_even_if_google_play_is_not_asked() {
 }
 
 #[test]
+fn damaged_local_list_of_signers_is_an_error_before_any_request() {
+    let setup = Setup::with_apks(&[app()]);
+    // On every system, this is where the program keeps its data in a test.
+    let dir = setup.home.path().join("apkhaul");
+    let list = dir.join("signers.bin");
+    std::fs::create_dir(dir).unwrap();
+    std::fs::write(&list, [b'a'; 100]).unwrap();
+
+    let (run, downloaded) = setup.download(&[APP, "--format", "json"]);
+
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert_eq!(run.json()["error"]["kind"], "signature_mismatch");
+    let path = list.to_str().unwrap();
+    assert!(run.stderr.contains(path), "{run:?}");
+    assert!(downloaded.is_empty());
+    assert!(setup.servers[0].requests().is_empty());
+}
+
+#[test]
 fn one_signer_is_enough_for_two_versions_of_a_package() {
     let setup = Setup::with_apks(&[app()]);
     let signer = P256.sha256().to_string();

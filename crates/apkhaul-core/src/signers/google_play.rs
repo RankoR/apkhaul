@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use playhound::{AppDetails, AppRequest, Client, ErrorKind, Locale};
 
-use super::SignerLookup;
+use super::{SignerLookup, SignerSource};
 use crate::config::Config;
 use crate::http::{Failure, Pace, Retries, RetryPolicy};
 use crate::model::{Checksum, ChecksumAlgorithm, PackageId};
@@ -147,6 +147,10 @@ impl GooglePlaySigners {
 
 #[async_trait]
 impl SignerLookup for GooglePlaySigners {
+    fn source(&self) -> SignerSource {
+        SignerSource::GooglePlay
+    }
+
     async fn signers(&self, package: &PackageId) -> Result<Vec<Checksum>> {
         let ask = |country| {
             let request = AppRequest::new(package.as_str()).locale(country);

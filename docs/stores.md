@@ -64,7 +64,18 @@ F-Droid repositories and `google-play` vouch for the signer of a package themsel
 - If the app isn't available in the USA, apkhaul also asks for Germany and India before it takes the signer for unknown.
 - The requests are those of the website, without an account. They don't depend on `--sources` or on whether `google-play` is configured.
 - The requests for one app take no longer than the two [timeouts](config.md#options) together. If they took ten seconds or more to fail, the next four apps get only ten seconds each, unless Google answers again.
-- Where Google is blocked, every package waits for that. [`signers.google_play`](config.md#options) turns the lookup off. `--require-known-signer` then accepts only packages from stores that vouch for the signer.
+- Where Google is blocked, every package waits for that. [`signers.google_play`](config.md#options) turns the lookup off. Without a local list, `--require-known-signer` then accepts only packages from stores that vouch for the signer.
+
+### Local list
+
+[android-app-signers](https://github.com/RankoR/android-app-signers) publishes a signed list of the signers that Google Play has shown for about 600,000 apps. If this computer has it, apkhaul looks there first:
+
+- If the list has the signer of the package, Google isn't asked and learns nothing.
+- If the list doesn't have the app or has another signer for it, Google Play is asked. An app can be new, or can have changed since. If Google Play can't be asked or doesn't have the app anymore, the signer in the list still counts, and a package with another one is refused.
+
+The list is the file `apkhaul/signers.bin` in `%APPDATA%` on Windows, and in `$XDG_DATA_HOME` or `~/.local/share` on other systems. Its signature is checked each time. A damaged list is an error, because without it a wrong signer could go unnoticed.
+
+### Expected signer
 
 An expected signer replaces the lookup, and so does `expected_signer` in a [list of packages](config.md#lists-of-packages).
 

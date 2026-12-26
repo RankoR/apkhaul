@@ -83,7 +83,7 @@ struct Setup {
     server: Server,
     replies: Replies,
     sources: Vec<Source>,
-    signers: Option<Arc<dyn SignerLookup>>,
+    signers: Vec<Arc<dyn SignerLookup>>,
     asked: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -108,7 +108,7 @@ impl Setup {
             server,
             replies,
             sources: Vec::new(),
-            signers: None,
+            signers: Vec::new(),
             asked: Arc::default(),
         }
     }
@@ -196,7 +196,7 @@ impl Setup {
 
     fn resolver(&self) -> Resolver {
         let resolver = Resolver::new(self.sources.clone()).unwrap();
-        resolver.with_signer_lookup(self.signers.clone())
+        resolver.with_signer_lookups(self.signers.clone())
     }
 
     /// Downloads to `<source>/<name>`.

@@ -13,7 +13,7 @@ use crate::model::{ArtifactKind, Checksum, PackageId, TrustLevel};
 use crate::resolver::{
     Cause, Outcome, PackageRequest, ResolverError, SignerCheck, SignerPin, SignerPolicy,
 };
-use crate::signers::SignerLookup;
+use crate::signers::{SignerLookup, SignerSource};
 use crate::tests::apk::{
     Apk, Key, P256, P384, PROOF_OF_ROTATION, RSA, SchemeSigner, V2, V3, proof_of_rotation,
 };
@@ -22,8 +22,9 @@ use crate::{Error, Result};
 
 type Answer = Box<dyn Fn() -> Result<Vec<Checksum>> + Send + Sync>;
 
-/// Google Play with an answer from a test.
+/// Google Play, or the local list, with an answer from a test.
 struct Play {
+    source: SignerSource,
     answer: Answer,
     lookups: AtomicUsize,
     /// An answer waits for it, if there is one.
@@ -38,6 +39,10 @@ impl std::fmt::Debug for Play {
 
 #[async_trait]
 impl SignerLookup for Play {
+    fn source(&self) -> SignerSource {
+        self.source
+    }
+
     async fn signers(&self, app: &PackageId) -> Result<Vec<Checksum>> {
         assert_eq!(*app, package());
         self.lookups.fetch_add(1, Ordering::Relaxed);
@@ -51,6 +56,7 @@ impl SignerLookup for Play {
 impl Play {
     fn new(answer: impl Fn() -> Result<Vec<Checksum>> + Send + Sync + 'static) -> Self {
         Self {
+            source: SignerSource::GooglePlay,
             answer: Box::new(answer),
             lookups: AtomicUsize::new(0),
             gate: None,
@@ -73,8 +79,28 @@ fn answers(
     answer: impl Fn() -> Result<Vec<Checksum>> + Send + Sync + 'static,
 ) -> Arc<Play> {
     let play = Arc::new(Play::new(answer));
-    setup.signers = Some(play.clone());
+    setup.signers = vec![play.clone()];
     play
+}
+
+/// Puts a local list before the other lookups. It has these keys for the app, or doesn't have the app if
+/// there are none.
+fn lists(setup: &mut Setup, keys: &[&Key]) {
+    let known: Vec<_> = keys.iter().map(|key| key.sha256()).collect();
+    let answer = move || {
+        let is_known = !known.is_empty();
+        is_known.then(|| known.clone()).ok_or_else(not_found)
+    };
+    let list = Play {
+        source: SignerSource::LocalList,
+        ..Play::new(answer)
+    };
+    setup.signers.insert(0, Arc::new(list));
+}
+
+/// Whether the signer is the one from there.
+fn is_match(check: &SignerCheck, expected: SignerSource) -> bool {
+    matches!(check, SignerCheck::Match { source } if *source == expected)
 }
 
 fn with_policy(signer_policy: SignerPolicy) -> PackageRequest {
@@ -143,7 +169,7 @@ async fn one_of_the_shown_signers_is_enough() {
         let report = setup.download(&request()).await.unwrap();
 
         assert!(
-            matches!(report.signer_check, SignerCheck::Match),
+            is_match(&report.signer_check, SignerSource::GooglePlay),
             "{:?}",
             report.signer_check
         );
@@ -161,7 +187,7 @@ async fn package_with_another_signer_is_removed_and_the_next_store_is_asked() {
     let report = setup.download(&request()).await.unwrap();
 
     assert_eq!(report.source, "second");
-    assert!(matches!(report.signer_check, SignerCheck::Match));
+    assert!(is_match(&report.signer_check, SignerSource::GooglePlay));
     let [first] = &report.passed_over[..] else {
         panic!("{:?}", report.passed_over);
     };
@@ -223,7 +249,10 @@ async fn another_signer_can_be_accepted() {
 
     let json = serde_json::to_value(&report.signer_check).unwrap();
     let known = RSA.sha256().to_string();
-    assert_eq!(json, json!({ "status": "mismatch", "known": [known] }));
+    assert_eq!(
+        json,
+        json!({ "status": "mismatch", "source": "google_play", "known": [known], "error": null })
+    );
     assert_eq!(setup.tree(), ["first/first.apk"]);
 }
 
@@ -233,7 +262,7 @@ async fn unknown_signer_is_accepted_and_reported() {
         for (answer, expected) in [
             (
                 Box::new(|| Err(not_found())) as Answer,
-                json!({ "status": "not_listed" }),
+                json!({ "status": "not_listed", "source": "google_play" }),
             ),
             (
                 Box::new(|| Err(Error::Parse("no signer".into()))),
@@ -305,7 +334,7 @@ async fn required_signer_that_is_known_is_accepted() {
     let request = with_policy(SignerPolicy::RequireKnown);
     let report = setup.download(&request).await.unwrap();
 
-    assert!(matches!(report.signer_check, SignerCheck::Match));
+    assert!(is_match(&report.signer_check, SignerSource::GooglePlay));
     assert_eq!(play.lookups(), 1);
 }
 
@@ -431,16 +460,19 @@ async fn files_are_downloaded_during_the_lookup() {
             Reply::new(200, content.clone())
         }
     });
-    setup.signers = Some(Arc::new(Play {
+    setup.signers = vec![Arc::new(Play {
         gate: Some(gate),
         ..Play::new(|| Ok(vec![P256.sha256()]))
-    }));
+    })];
 
     let request = request();
     let download = tokio::time::timeout(Duration::from_secs(30), setup.download(&request));
     let report = download.await.expect("the download waits for the lookup");
 
-    assert!(matches!(report.unwrap().signer_check, SignerCheck::Match));
+    assert!(is_match(
+        &report.unwrap().signer_check,
+        SignerSource::GooglePlay
+    ));
 }
 
 #[tokio::test]
@@ -454,4 +486,172 @@ async fn panic_in_the_lookup_is_a_failed_lookup() {
         panic!("{:?}", report.signer_check);
     };
     assert!(!error.to_string().contains("secret"), "{error}");
+}
+
+#[tokio::test]
+async fn google_play_is_not_asked_if_the_local_list_has_the_signer() {
+    for policy in [
+        SignerPolicy::RefuseOther,
+        SignerPolicy::RequireKnown,
+        SignerPolicy::AcceptAny,
+    ] {
+        let mut setup = Setup::new().await;
+        offer(&mut setup, "first", &Apk::default());
+        let play = shows(&mut setup, &[&RSA]);
+        lists(&mut setup, &[&P384, &P256]);
+
+        let report = setup.download(&with_policy(policy)).await.unwrap();
+
+        assert!(is_match(&report.signer_check, SignerSource::LocalList));
+        assert_eq!(play.lookups(), 0);
+    }
+}
+
+#[tokio::test]
+async fn google_play_is_asked_for_an_app_that_the_local_list_does_not_have() {
+    let mut setup = Setup::new().await;
+    offer(&mut setup, "first", &Apk::default());
+    let play = shows(&mut setup, &[&P256]);
+    lists(&mut setup, &[]);
+
+    let request = with_policy(SignerPolicy::RequireKnown);
+    let report = setup.download(&request).await.unwrap();
+
+    assert!(is_match(&report.signer_check, SignerSource::GooglePlay));
+    assert_eq!(play.lookups(), 1);
+
+    answers(&mut setup, || Err(not_found()));
+    lists(&mut setup, &[]);
+    let request = PackageRequest {
+        overwrite: true,
+        ..PackageRequest::new(package())
+    };
+    let report = setup.download(&request).await.unwrap();
+    let json = serde_json::to_value(&report.signer_check).unwrap();
+    assert_eq!(
+        json,
+        json!({ "status": "not_listed", "source": "google_play" })
+    );
+}
+
+#[tokio::test]
+async fn google_play_can_correct_the_local_list() {
+    let mut setup = Setup::new().await;
+    offer(&mut setup, "first", &signed_with(&RSA, 0x0103));
+    offer(&mut setup, "second", &Apk::default());
+    let play = shows(&mut setup, &[&P256]);
+    lists(&mut setup, &[&P384]);
+
+    let report = setup.download(&request()).await.unwrap();
+
+    assert_eq!(report.source, "second");
+    assert!(is_match(&report.signer_check, SignerSource::GooglePlay));
+    let message = report.passed_over[0].error.to_string();
+    let shown = format!("Google Play shows {}", P256.sha256());
+    assert!(message.ends_with(&shown), "{message}");
+    assert_eq!(play.lookups(), 1, "all stores share the answer");
+}
+
+#[tokio::test]
+async fn signer_that_only_contradicts_the_local_list_is_refused() {
+    let listed = format!("the local list of signers has {}", P384.sha256());
+    let error = |kind, message: String| json!({ "kind": kind, "message": message });
+    for (answer, reason, shown) in [
+        (
+            Some(Box::new(|| Err(not_found())) as Answer),
+            ", and Google Play doesn't have it now",
+            error("not_found", not_found().to_string()),
+        ),
+        (
+            Some(Box::new(|| Err(Error::RateLimited { retry_after: None }))),
+            ", and asking Google Play failed: rate limited",
+            error("rate_limited", "rate limited".to_owned()),
+        ),
+        (None, "", json!(null)),
+    ] {
+        let mut setup = Setup::new().await;
+        offer(&mut setup, "first", &Apk::default());
+        if let Some(answer) = answer {
+            answers(&mut setup, answer);
+        }
+        lists(&mut setup, &[&P384]);
+
+        for policy in [SignerPolicy::RefuseOther, SignerPolicy::RequireKnown] {
+            let error = setup.download(&with_policy(policy)).await.unwrap_err();
+
+            assert!(matches!(error.cause, Cause::Rejected), "{error:?}");
+            let message = error.passed_over[0].error.to_string();
+            let expected = format!("{listed}{reason}");
+            assert!(message.ends_with(&expected), "{message}: {expected}");
+            assert!(setup.tree().is_empty(), "{:?}", setup.tree());
+        }
+
+        let request = with_policy(SignerPolicy::AcceptAny);
+        let report = setup.download(&request).await.unwrap();
+        let json = serde_json::to_value(&report.signer_check).unwrap();
+        let known = P384.sha256().to_string();
+        let expected = json!({
+            "status": "mismatch",
+            "source": "local_list",
+            "known": [known],
+            "error": shown,
+        });
+        assert_eq!(json, expected);
+    }
+}
+
+#[tokio::test]
+async fn local_list_still_counts_for_the_next_store_if_google_play_fails() {
+    let mut setup = Setup::new().await;
+    offer(&mut setup, "first", &signed_with(&RSA, 0x0103));
+    offer(&mut setup, "second", &Apk::default());
+    let play = answers(&mut setup, || Err(http_error()));
+    lists(&mut setup, &[&P256]);
+
+    let report = setup.download(&request()).await.unwrap();
+
+    assert_eq!(report.source, "second");
+    assert!(is_match(&report.signer_check, SignerSource::LocalList));
+    assert_eq!(play.lookups(), 1);
+}
+
+#[tokio::test]
+async fn local_list_is_enough_without_google_play() {
+    let mut setup = Setup::new().await;
+    offer(&mut setup, "first", &Apk::default());
+    lists(&mut setup, &[]);
+
+    let report = setup.download(&request()).await.unwrap();
+    let json = serde_json::to_value(&report.signer_check).unwrap();
+    assert_eq!(
+        json,
+        json!({ "status": "not_listed", "source": "local_list" })
+    );
+
+    let request = with_policy(SignerPolicy::RequireKnown);
+    let error = setup.download(&request).await.unwrap_err();
+    assert_eq!(
+        outcomes(&error),
+        [("first", Outcome::Failed, "signer_unknown")]
+    );
+    let message = error.passed_over[0].error.to_string();
+    assert!(message.contains("local list doesn't have it"), "{message}");
+}
+
+#[tokio::test]
+async fn unreadable_answer_is_not_a_missing_app() {
+    let mut setup = Setup::new().await;
+    offer(&mut setup, "first", &Apk::default());
+    let play = shows(&mut setup, &[&P256]);
+    let unreadable = Play::new(|| Err(Error::Parse("damaged".into())));
+    setup.signers.insert(0, Arc::new(unreadable));
+
+    let report = setup.download(&request()).await.unwrap();
+
+    let check = &report.signer_check;
+    assert!(
+        matches!(check, SignerCheck::LookupFailed { .. }),
+        "{check:?}"
+    );
+    assert_eq!(play.lookups(), 0);
 }
