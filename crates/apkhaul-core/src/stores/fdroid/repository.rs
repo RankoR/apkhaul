@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use crate::config::{Config, RepositoryLayer};
-use crate::model::{Checksum, ChecksumAlgorithm, DownloadUrl};
+use crate::model::{Checksum, DownloadUrl};
 use crate::{Error, Result};
 
 /// Name, address, and SHA-256 of the certificate.
@@ -46,7 +46,8 @@ impl Repository {
     /// Describes a repository.
     ///
     /// `id` becomes the [`Store::id`](crate::store::Store::id). `fingerprint` is SHA-256 of the
-    /// certificate in hexadecimal, and there may be spaces or colons between the digits.
+    /// certificate in hexadecimal. There may be spaces or colons between the digits, and `sha256:`
+    /// before them.
     ///
     /// # Errors
     ///
@@ -59,8 +60,7 @@ impl Repository {
                 "the ID of the repository {id:?} may only have the characters a-z, 0-9, and -"
             )));
         }
-        let digits = fingerprint.replace([' ', ':'], "");
-        let fingerprint = Checksum::from_hex(ChecksumAlgorithm::Sha256, &digits)
+        let fingerprint = Checksum::from_fingerprint(fingerprint)
             .map_err(|error| invalid(id, &format!("the fingerprint is {error}")))?;
         Ok(Self {
             url: check_address(id, url)?,
@@ -134,6 +134,22 @@ impl Repository {
             self.url = check_address(&self.id, url)?;
         }
         self.with_mirrors(layer.mirrors.unwrap_or_default())
+    }
+
+    /// Says what an error from this address means. A `401` is about an account only if the address is from
+    /// the configuration, because nobody can have one at the others.
+    pub(super) fn explain(&self, address: &DownloadUrl, error: Error) -> Error {
+        let address = address.expose().as_str();
+        let is_built_in = BUILT_IN.iter().any(|(_, url, _)| *url == address);
+        match error {
+            Error::Http {
+                status: Some(401), ..
+            } if !is_built_in => Error::AuthRequired(format!(
+                "the address of the repository {} needs a user name and a password, or other ones",
+                self.id
+            )),
+            error => error,
+        }
     }
 
     /// ID of the store.

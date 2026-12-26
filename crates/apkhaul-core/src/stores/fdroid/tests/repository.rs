@@ -62,6 +62,54 @@ fn built_in_repositories_are_known() {
 }
 
 #[test]
+fn only_an_address_from_the_configuration_can_need_an_account() {
+    let explain = |repository: &Repository, address: &DownloadUrl, status| {
+        let message = "refused".to_owned();
+        let (status, source) = (Some(status), None);
+        repository.explain(
+            address,
+            Error::Http {
+                status,
+                message,
+                source,
+            },
+        )
+    };
+    for repository in Repository::all(&config("")).unwrap() {
+        let error = explain(&repository, repository.addresses().0, 401);
+        assert!(
+            matches!(
+                error,
+                Error::Http {
+                    status: Some(401),
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        for address in [
+            "https://user:secret@f-droid.org/repo",
+            "https://example.org/repo",
+        ] {
+            let error = explain(&repository, &url(address), 401);
+            assert!(matches!(error, Error::AuthRequired(_)), "{error:?}");
+            assert!(!error.to_string().contains("secret"), "{error}");
+            let error = explain(&repository, &url(address), 403);
+            assert!(
+                matches!(
+                    error,
+                    Error::Http {
+                        status: Some(403),
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn fingerprint_may_be_written_in_groups() {
     let plain = "0123456789abcdef".repeat(4);
     let expected = Repository::new("mine", url("https://example.org/repo"), &plain).unwrap();

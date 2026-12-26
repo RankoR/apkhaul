@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::Error;
-use crate::model::{Abi, Checksum, PackageId, VersionQuery};
+use crate::model::{Abi, Checksum, PackageId, TrustLevel, VersionQuery};
 
 fn package() -> PackageId {
     "org.example.app".parse().unwrap()
@@ -44,6 +44,13 @@ fn messages_name_what_was_asked_for() {
                 region: None,
             },
             "org.example.app isn't available in the country of the account or the connection",
+        ),
+        (
+            Error::Untrusted {
+                level: TrustLevel::ThirdPartyUntrusted,
+                minimum: TrustLevel::OfficialStore,
+            },
+            "the trust level is third_party_untrusted, but at least official_store is required",
         ),
         (Error::RateLimited { retry_after: None }, "rate limited"),
         (
@@ -98,6 +105,13 @@ fn kinds_are_stable() {
             },
             "region_not_available",
         ),
+        (
+            Error::Untrusted {
+                level: TrustLevel::ThirdPartyUntrusted,
+                minimum: TrustLevel::OfficialStore,
+            },
+            "untrusted",
+        ),
         (Error::AuthRequired(String::new()), "auth_required"),
         (Error::RateLimited { retry_after: None }, "rate_limited"),
         (Error::BlockedByAntiBot, "blocked_by_anti_bot"),
@@ -120,6 +134,7 @@ fn kinds_are_stable() {
             Error::SignatureMismatch(String::new()),
             "signature_mismatch",
         ),
+        (Error::PackageMismatch(String::new()), "package_mismatch"),
         (Error::Unsupported(String::new()), "unsupported"),
         (Error::InvalidConfig(String::new()), "invalid_config"),
         (

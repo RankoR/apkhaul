@@ -1,16 +1,19 @@
+use std::fs::File;
 use std::path::PathBuf;
+
+use serde::Serialize;
 
 use super::file::{Archive, MAX_UNPACKED, Section};
 use super::manifest::Manifest;
 use super::zip::Entry;
 use super::{ANDROID_MANIFEST, Abis, in_entry, nested_apk, not_an_apk, signature};
-use crate::model::{Checksum, PackageId};
+use crate::model::{ArtifactKind, Checksum, PackageId};
 use crate::{Error, Result};
 
 const MAX_MANIFEST: u64 = 16 << 20;
 
 /// What a downloaded package is and who signed it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct PackageInfo {
     /// Package name.
     pub package_id: PackageId,
@@ -25,7 +28,10 @@ pub struct PackageInfo {
     /// SHA-256 of the certificates the package is signed with, in ascending order.
     pub signers: Vec<Checksum>,
     /// SHA-256 of the certificates that `signers` replaced, the oldest first. The owner of each one
-    /// has signed the next one.
+    /// has signed the next one. In an XAPK, every APK has to prove it.
+    ///
+    /// A certificate is missing if the signature says that the package may not update one that is signed
+    /// with it. Android refuses such an update.
     pub past_signers: Vec<Checksum>,
 }
 
@@ -48,17 +54,44 @@ pub struct PackageInfo {
 /// - [`Error::Io`] if the file can't be read
 pub async fn inspect(path: impl Into<PathBuf>) -> Result<PackageInfo> {
     let path = path.into();
-    let inspection = tokio::task::spawn_blocking(move || inspect_file(Section::open(&path)?));
+    inspect_section(None, move || Section::open(&path)).await
+}
+
+/// Does what [`inspect`] does with a file that is already open. It must also be an XAPK if this is its
+/// kind, and an APK otherwise, because an XAPK can have files that no signature covers.
+pub(crate) async fn inspect_open(
+    file: File,
+    path: PathBuf,
+    kind: ArtifactKind,
+) -> Result<PackageInfo> {
+    inspect_section(Some(kind), move || Section::of_file(file, &path)).await
+}
+
+async fn inspect_section(
+    kind: Option<ArtifactKind>,
+    open: impl FnOnce() -> Result<Section> + Send + 'static,
+) -> Result<PackageInfo> {
+    let inspection = tokio::task::spawn_blocking(move || inspect_file(open()?, kind));
     inspection.await.map_err(|error| Error::Io {
         context: "the inspection was aborted".into(),
         source: error.into(),
     })?
 }
 
-fn inspect_file(file: Section) -> Result<PackageInfo> {
+fn inspect_file(file: Section, kind: Option<ArtifactKind>) -> Result<PackageInfo> {
     let mut budget = MAX_UNPACKED;
     let archive = Archive::open(file, &mut budget)?;
-    if let Some(manifest) = archive.entry(ANDROID_MANIFEST) {
+    let manifest = archive.entry(ANDROID_MANIFEST);
+    let is_xapk = manifest.is_none();
+    if kind.is_some_and(|kind| (kind == ArtifactKind::Xapk) != is_xapk) {
+        let what = if is_xapk {
+            "isn't an APK"
+        } else {
+            "is an APK, not an XAPK"
+        };
+        return Err(Error::PackageMismatch(format!("the file {what}")));
+    }
+    if let Some(manifest) = manifest {
         return inspect_apk(&archive, manifest);
     }
     let mut packages = Vec::new();
@@ -71,7 +104,9 @@ fn inspect_file(file: Section) -> Result<PackageInfo> {
     if packages.is_empty() {
         return Err(Error::Parse("neither an APK nor an XAPK".into()));
     }
-    combine(packages)
+    combine(packages, |why| {
+        Error::Parse(format!("malformed XAPK: {why}"))
+    })
 }
 
 fn inspect_nested(archive: &Archive, entry: &Entry, budget: &mut u64) -> Result<PackageInfo> {
@@ -95,28 +130,32 @@ fn inspect_apk(apk: &Archive, manifest: &Entry) -> Result<PackageInfo> {
     })
 }
 
-/// Checks that the APKs of an XAPK belong together.
-fn combine(packages: Vec<PackageInfo>) -> Result<PackageInfo> {
-    let malformed = |why: &str| Error::Parse(format!("malformed XAPK: {why}"));
+/// Checks that these APKs are one base APK and its splits, and combines what they are. `mismatch` makes
+/// the error if they are from different packages or versions.
+pub(crate) fn combine(
+    packages: Vec<PackageInfo>,
+    mismatch: impl Fn(&str) -> Error,
+) -> Result<PackageInfo> {
     let (bases, splits): (Vec<_>, Vec<_>) = packages
         .into_iter()
         .partition(|package| package.split.is_none());
     let mut bases = bases.into_iter();
     let (Some(mut base), None) = (bases.next(), bases.next()) else {
-        return Err(malformed("there must be exactly one base APK"));
+        return Err(mismatch("there must be exactly one base APK"));
     };
     for split in splits {
         if split.package_id != base.package_id || split.version_code != base.version_code {
-            return Err(malformed(
-                "the APKs are from different packages or versions",
-            ));
+            return Err(mismatch("the APKs are from different packages or versions"));
         }
         if split.signers != base.signers {
             return Err(Error::SignatureMismatch(
-                "the APKs in the XAPK have different signers".into(),
+                "the APKs of the package have different signers".into(),
             ));
         }
         base.abis.extend(split.abis);
+        // Only what every APK proves is true for the package.
+        base.past_signers
+            .retain(|signer| split.past_signers.contains(signer));
     }
     Ok(base)
 }

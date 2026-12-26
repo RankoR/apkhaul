@@ -1,13 +1,17 @@
 use std::collections::BTreeSet;
 
+use serde::Serialize;
+
 use super::zip::Entry;
 use crate::model::Abi;
 use crate::{Error, Result};
 
 /// ABIs that a package has native code for.
 ///
-/// The set is empty if there is no native code, so that the package runs on every ABI.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// The set is empty if there is no native code, so that the package runs on every ABI. The JSON form
+/// is then `["universal"]`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(into = "Vec<Abi>")]
 pub struct Abis(BTreeSet<Abi>);
 
 impl Abis {

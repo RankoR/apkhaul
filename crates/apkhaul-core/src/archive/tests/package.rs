@@ -2,7 +2,8 @@ use super::{app, file_with, signed};
 use crate::archive::{PackageInfo, inspect};
 use crate::model::Abi;
 use crate::tests::apk::{
-    P256, P384, RSA, SchemeSigner, V2, VERSION_CODE, Value, manifest, sign, xml,
+    Apk, P256, P384, PROOF_OF_ROTATION, RSA, SchemeSigner, V2, V3, manifest, proof_of_rotation,
+    sign,
 };
 use crate::tests::zip::Zip;
 use crate::{Error, Result};
@@ -16,7 +17,7 @@ fn abis(package: &PackageInfo) -> Vec<Abi> {
     package.abis.iter().collect()
 }
 
-fn with_library(split: Option<&str>, abi: &str) -> Vec<u8> {
+fn with_library(split: Option<&'static str>, abi: &str) -> Vec<u8> {
     signed(&app(split).stored(format!("lib/{abi}/liba.so"), "code"))
 }
 
@@ -92,14 +93,13 @@ async fn splits_of_an_xapk_are_combined() {
 #[tokio::test]
 async fn apks_of_an_xapk_must_belong_together() {
     let base = || Zip::new().stored("base.apk", signed(&app(None)));
-    let split = |package: &str, code| {
-        let attributes = [
-            (VERSION_CODE, "versionCode", Value::Number(code)),
-            (0, "package", Value::Text(package)),
-            (0, "split", Value::Text("config.en")),
-        ];
-        let manifest = xml("manifest", &attributes, true);
-        signed(&Zip::new().stored("AndroidManifest.xml", manifest))
+    let split = |package, version_code| {
+        let split = Apk {
+            package,
+            version_code,
+            ..Apk::split("config.en")
+        };
+        split.build()
     };
     inspect_bytes(
         &base()
@@ -162,6 +162,30 @@ async fn apks_of_an_xapk_must_have_the_same_signers() {
 }
 
 #[tokio::test]
+async fn past_signers_of_an_xapk_are_those_that_every_apk_proves() {
+    let rotated = |apk: Apk| {
+        let proof = proof_of_rotation(&[(&RSA, 0x0103), (&P256, 0x0201)]);
+        let signer = SchemeSigner::v3(&P256, 0x0201).with_attribute(PROOF_OF_ROTATION, proof);
+        let signatures = vec![(V3, vec![signer])];
+        Apk { signatures, ..apk }.build()
+    };
+    let split = Apk::split("config.en");
+    for (split, past) in [
+        (rotated(split.clone()), vec![RSA.sha256()]),
+        (split.build(), Vec::new()),
+    ] {
+        let xapk = Zip::new()
+            .stored("base.apk", rotated(Apk::default()))
+            .stored("config.en.apk", split);
+
+        let package = inspect_bytes(&xapk.build()).await.unwrap();
+
+        assert_eq!(package.signers, [P256.sha256()]);
+        assert_eq!(package.past_signers, past);
+    }
+}
+
+#[tokio::test]
 async fn every_apk_of_an_xapk_is_verified() {
     for name in ["config.en.apk", "splits/config.en.apk", "config.en.APK"] {
         let xapk = |split: Vec<u8>| {
@@ -183,7 +207,7 @@ async fn every_apk_of_an_xapk_is_verified() {
 #[tokio::test]
 async fn apks_of_an_xapk_share_the_limit_for_unpacking() {
     // Each one claims to contain 4 GiB.
-    let large = |split: Option<&str>| {
+    let large = |split| {
         let mut apk = app(split).deflated("large", "").build();
         let entry = apk
             .windows(4)
@@ -195,10 +219,7 @@ async fn apks_of_an_xapk_share_the_limit_for_unpacking() {
     let xapk = |count| {
         (1..count).fold(
             Zip::new().stored("base.apk", large(None)),
-            |xapk, number| {
-                let split = format!("split{number}");
-                xapk.stored(format!("{split}.apk"), large(Some(&split)))
-            },
+            |xapk, number| xapk.stored(format!("split{number}.apk"), large(Some("split"))),
         )
     };
 

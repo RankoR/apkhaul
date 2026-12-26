@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use url::Url;
 
 use super::retry::parse_retry_after;
-use super::{HttpClient, MAX_REDIRECTS, Response, RetryPolicy, check_redirect};
+use super::{HttpClient, MAX_REDIRECTS, Response, RetryPolicy, check_redirect, is_from_proxy};
 use crate::tests::server::{Reply, Server, client, client_with, config, unused_port};
 use crate::{Error, Result};
 
@@ -67,7 +67,7 @@ async fn transient_failures_are_retried() {
 
 #[tokio::test]
 async fn permanent_failures_are_not_retried() {
-    for status in [300, 400, 403, 404, 410, 416] {
+    for status in [300, 400, 401, 403, 404, 410, 416] {
         let (result, requests) = fetch_from(vec![Reply::new(status, "")]).await;
         assert!(
             matches!(&result, Err(Error::Http { status: Some(actual), .. }) if *actual == status),
@@ -76,11 +76,9 @@ async fn permanent_failures_are_not_retried() {
         assert_eq!(requests, 1, "{status}");
     }
 
-    for status in [401, 407] {
-        let (result, requests) = fetch_from(vec![Reply::new(status, "")]).await;
-        assert!(matches!(result, Err(Error::AuthRequired(_))), "{result:?}");
-        assert_eq!(requests, 1);
-    }
+    let (result, requests) = fetch_from(vec![Reply::new(407, "")]).await;
+    assert!(matches!(result, Err(Error::AuthRequired(_))), "{result:?}");
+    assert_eq!(requests, 1);
 }
 
 #[tokio::test]
@@ -380,6 +378,16 @@ async fn proxy_that_rejects_the_credentials_is_not_asked_again() {
         assert!(!format!("{result:?}").contains("secret"));
         assert_eq!(proxy.requests().len(), 1, "{target}");
     }
+}
+
+#[test]
+fn server_can_not_pretend_to_be_the_proxy() {
+    let is_from_proxy =
+        |status: u16, url: &str| is_from_proxy(status.try_into().unwrap(), &url.parse().unwrap());
+
+    assert!(is_from_proxy(407, "http://store.invalid/"));
+    assert!(!is_from_proxy(407, "https://store.invalid/"));
+    assert!(!is_from_proxy(401, "http://store.invalid/"));
 }
 
 #[tokio::test]

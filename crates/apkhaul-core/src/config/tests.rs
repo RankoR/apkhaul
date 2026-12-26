@@ -227,6 +227,52 @@ fn unknown_stores_are_rejected() {
 }
 
 #[test]
+fn sources_come_from_the_highest_layer_that_has_them() {
+    let text = "sources = ['first', 'f-droid']";
+    let vars = env(&[("APKHAUL_SOURCES", "third, microg,third")]);
+    let cli = ConfigLayer::from_toml("sources = ['second']").unwrap();
+    let sources = |text, vars, cli| load(text, vars, cli).unwrap().sources;
+    let some = |ids: &[&str]| Some(ids.iter().map(|id| (*id).to_owned()).collect());
+
+    let found = sources(text, vars.clone(), cli);
+    assert_eq!(found, some(&["second"]));
+    let found = sources(text, vars, ConfigLayer::default());
+    assert_eq!(found, some(&["third", "microg", "third"]));
+    let found = sources(text, env(&[]), ConfigLayer::default());
+    assert_eq!(found, some(&["first", "f-droid"]));
+    let found = sources("", env(&[("APKHAUL_SOURCES", "")]), ConfigLayer::default());
+    assert_eq!(found, None);
+}
+
+#[test]
+fn sources_must_be_known_stores() {
+    let mine = format!(
+        "sources = ['mine']\n[repositories.mine]\nurl = 'https://example.org/repo'\nfingerprint = '{}'",
+        "aa".repeat(32)
+    );
+    load(&mine, NO_ENV, ConfigLayer::default()).unwrap();
+
+    for (text, vars, expected) in [
+        ("sources = ['mine']", env(&[]), "unknown store \"mine\""),
+        ("sources = []", env(&[]), "empty"),
+        ("sources = 'f-droid'", env(&[]), "expected a sequence"),
+        (
+            "",
+            env(&[("APKHAUL_SOURCES", "first;second")]),
+            "unknown store \"first;second\"",
+        ),
+        (
+            "",
+            env(&[("APKHAUL_SOURCES", "first,")]),
+            "unknown store \"\"",
+        ),
+    ] {
+        let message = invalid_config(load(text, vars, ConfigLayer::default()));
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[test]
 fn repositories_are_merged_by_option() {
     let text = "
         [repositories.mine]

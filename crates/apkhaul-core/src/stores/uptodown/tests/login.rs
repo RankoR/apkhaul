@@ -44,6 +44,17 @@ fn requests_are_encrypted() {
     assert!(Uptodown::new(&config, &client(&config), None).is_ok());
 }
 
+/// The user has no account here, so this must not look as if they could correct something.
+fn is_unauthorized(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Http {
+            status: Some(401),
+            ..
+        }
+    )
+}
+
 #[tokio::test]
 async fn parallel_queries_share_a_token_and_a_device() {
     // Slow enough that everyone would ask for one
@@ -93,7 +104,7 @@ async fn token_is_renewed_once() {
         .open()
         .await;
     let error = adapter.resolve(&package(), &query()).await.unwrap_err();
-    assert!(matches!(error, Error::AuthRequired(_)), "{error:?}");
+    assert!(is_unauthorized(&error), "{error:?}");
     assert!(!format!("{error:?}").contains("token-"), "{error:?}");
     assert_eq!(count(&server, "/auth/token"), 2);
     assert_eq!(count(&server, "byPackagename"), 2);
@@ -121,7 +132,7 @@ async fn refused_signature_is_an_error() {
         .open()
         .await;
     let error = adapter.resolve(&package(), &query()).await.unwrap_err();
-    assert!(matches!(error, Error::AuthRequired(_)), "{error:?}");
+    assert!(is_unauthorized(&error), "{error:?}");
     assert!(error.to_string().contains("update"), "{error}");
     assert_eq!(server.requests().len(), 1);
 }
@@ -256,7 +267,8 @@ async fn proxy_is_used_for_every_request() {
         installation,
     );
     let result = store.unwrap().resolve(&package(), &query()).await;
-    assert!(matches!(result, Err(Error::AuthRequired(_))), "{result:?}");
+    let error = result.unwrap_err();
+    assert!(is_unauthorized(&error), "{error:?}");
     assert!(server.requests().is_empty());
     assert_eq!(proxy.requests().len(), 1);
 }

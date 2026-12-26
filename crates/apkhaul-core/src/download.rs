@@ -6,17 +6,20 @@ mod partial;
 #[cfg(test)]
 mod tests;
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use reqwest::header::{ACCEPT_ENCODING, ETAG, HeaderMap, IF_RANGE, RANGE};
 use reqwest::{Method, StatusCode};
 
+use crate::archive::{PackageInfo, inspect_open};
 use crate::http::{Failure, HttpClient, OpenResponse, Retries, request_failed};
-use crate::model::{Checksum, DownloadArtifact, DownloadUrl};
+use crate::model::{ArtifactKind, Checksum, DownloadArtifact, DownloadUrl};
 use crate::{Error, Result};
 
 use partial::Partial;
+pub(crate) use partial::part_paths;
 
 /// Largest file that is accepted if the store doesn't say how large it is.
 const MAX_SIZE: u64 = 16 << 30;
@@ -93,74 +96,131 @@ pub type ProgressCallback = Arc<dyn Fn(Progress) + Send + Sync>;
 ///   off, or if `<dest>.part` or `<dest>.part.info` is a file of another program
 /// - [`Error::SizeMismatch`] and [`Error::ChecksumMismatch`] if the file isn't the expected one;
 ///   the partial file is removed
-/// - [`Error::Io`] if the file can't be written, or if another download is writing it
+/// - [`Error::Io`] if the file can't be written, if `dest` is a directory, or if another download is
+///   writing the file
 /// - what [`HttpClient::fetch`] returns if the server doesn't deliver the file
 pub async fn download(
     client: &HttpClient,
     request: &DownloadRequest,
     on_progress: Option<&ProgressCallback>,
 ) -> Result<DownloadedFile> {
-    if !request.overwrite && exists(&request.dest).await? {
-        return Err(Error::AlreadyExists(request.dest.clone()));
-    }
-    let mut partial =
-        Partial::open(&request.dest, request.url.expose(), &request.checksums).await?;
-    match run(client, request, on_progress, &mut partial).await {
-        Ok(file) => Ok(file),
-        Err(error) => {
-            let useless = matches!(
-                error,
-                Error::AlreadyExists(_)
-                    | Error::ChecksumMismatch { .. }
-                    | Error::SizeMismatch { .. }
-            );
-            if useless || !partial.can_be_continued() || partial.flush().await.is_err() {
-                partial.remove().await;
-            }
-            Err(error)
+    let mut pending = Pending::open(request.clone()).await?;
+    let result = match pending.fetch(client, on_progress).await {
+        Ok(file) => pending.publish().map(|()| file),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = &result {
+        let is_useless = matches!(
+            error,
+            Error::AlreadyExists(_) | Error::ChecksumMismatch { .. } | Error::SizeMismatch { .. }
+        );
+        if is_useless {
+            pending.remove().await;
+        } else {
+            pending.keep().await;
         }
     }
+    result
 }
 
-async fn run(
-    client: &HttpClient,
-    request: &DownloadRequest,
-    on_progress: Option<&ProgressCallback>,
-    partial: &mut Partial,
-) -> Result<DownloadedFile> {
-    let mut retries = Retries::new(client.retry_policy());
-    let mut furthest = partial.len();
-    // An earlier run may have received everything and failed after that. Without checksums, only the
-    // server can tell whether this is still the same file.
-    let mut complete = partial.has_same_checksums() && request.size == Some(partial.len());
-    if complete && let Some(on_progress) = on_progress {
-        on_progress(Progress {
-            downloaded: partial.len(),
-            total: request.size,
-        });
-    }
-    while !complete {
-        match transfer(client, request, on_progress, partial).await {
-            Ok(()) => complete = true,
-            Err(failure) => {
-                // A long download over a bad connection may break off more often than a request
-                // may fail.
-                if partial.can_be_continued() && partial.len() > furthest {
-                    furthest = partial.len();
-                    retries.reset();
-                }
-                retries.wait_after(failure).await?;
-            }
-        }
+/// A download that isn't at its destination yet. `<dest>.part` stays locked as long as this exists.
+pub(crate) struct Pending {
+    request: DownloadRequest,
+    partial: Partial,
+}
+
+impl Pending {
+    /// Opens the partial file, which may have data of an earlier run.
+    pub(crate) async fn open(request: DownloadRequest) -> Result<Self> {
+        check_destination(&request).await?;
+        let partial =
+            Partial::open(&request.dest, request.url.expose(), &request.checksums).await?;
+        Ok(Self { request, partial })
     }
 
-    let sha256 = partial.finish().await?;
-    partial.publish(&request.dest, request.overwrite).await?;
-    Ok(DownloadedFile {
-        path: request.dest.clone(),
-        size: partial.len(),
-        sha256,
-    })
+    pub(crate) fn dest(&self) -> &Path {
+        &self.request.dest
+    }
+
+    /// Whether a download to this path would write to the same partial file. The paths can differ, for
+    /// example because of a link or because the file system takes some names for the same.
+    pub(crate) fn has_partial_file_of(&self, dest: &Path) -> bool {
+        self.partial.is_at(&part_paths(dest)[0])
+    }
+
+    /// Downloads what is missing and verifies the size and the checksums. The path in the result is
+    /// where [`publish`](Self::publish) will put the file.
+    pub(crate) async fn fetch(
+        &mut self,
+        client: &HttpClient,
+        on_progress: Option<&ProgressCallback>,
+    ) -> Result<DownloadedFile> {
+        let Self { request, partial } = self;
+        let mut retries = Retries::new(client.retry_policy());
+        let mut furthest = partial.len();
+        // An earlier run may have received everything and failed after that. Without checksums, only
+        // the server can tell whether this is still the same file.
+        let mut complete = partial.has_same_checksums() && request.size == Some(partial.len());
+        if complete && let Some(on_progress) = on_progress {
+            on_progress(Progress {
+                downloaded: partial.len(),
+                total: request.size,
+            });
+        }
+        while !complete {
+            match transfer(client, request, on_progress, partial).await {
+                Ok(()) => complete = true,
+                Err(failure) => {
+                    // A long download over a bad connection may break off more often than a request
+                    // may fail.
+                    if partial.can_be_continued() && partial.len() > furthest {
+                        furthest = partial.len();
+                        retries.reset();
+                    }
+                    retries.wait_after(failure).await?;
+                }
+            }
+        }
+        Ok(DownloadedFile {
+            path: request.dest.clone(),
+            size: partial.len(),
+            sha256: partial.finish().await?,
+        })
+    }
+
+    /// Does what [`inspect`](crate::archive::inspect) does, but before the file is published.
+    /// The file must be what this kind says.
+    pub(crate) async fn inspect(&self, kind: ArtifactKind) -> Result<PackageInfo> {
+        let (file, path) = self.partial.reader().await?;
+        inspect_open(file, path, kind).await
+    }
+
+    /// Moves the file to its destination.
+    pub(crate) fn publish(&self) -> Result<()> {
+        let DownloadRequest {
+            dest, overwrite, ..
+        } = &self.request;
+        self.partial.publish(dest, *overwrite)
+    }
+
+    /// Removes the file from its destination again, unless somebody has replaced it.
+    pub(crate) fn unpublish(self) {
+        self.partial.unpublish(&self.request.dest);
+    }
+
+    /// Removes the partial file.
+    pub(crate) async fn remove(self) {
+        self.partial.remove().await;
+    }
+
+    /// Leaves the partial file for a later run, or removes it if none could continue it.
+    pub(crate) async fn keep(mut self) -> Option<Self> {
+        if self.partial.can_be_continued() && self.partial.flush().await.is_ok() {
+            return Some(self);
+        }
+        self.remove().await;
+        None
+    }
 }
 
 /// Makes one request and appends what it delivers.
@@ -285,12 +345,19 @@ fn strong_etag(headers: &HeaderMap) -> Option<String> {
     etag.starts_with('"').then(|| etag.to_owned())
 }
 
-async fn exists(path: &Path) -> Result<bool> {
-    match tokio::fs::symlink_metadata(path).await {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+/// Fails if the file couldn't be moved to its destination after the download.
+async fn check_destination(request: &DownloadRequest) -> Result<()> {
+    let dest = &request.dest;
+    match tokio::fs::symlink_metadata(dest).await {
+        Ok(_) if !request.overwrite => Err(Error::AlreadyExists(dest.clone())),
+        Ok(found) if found.is_dir() => Err(Error::Io {
+            context: format!("can't replace {}", dest.display()),
+            source: ErrorKind::IsADirectory.into(),
+        }),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(source) => Err(Error::Io {
-            context: format!("can't look at {}", path.display()),
+            context: format!("can't look at {}", dest.display()),
             source,
         }),
     }

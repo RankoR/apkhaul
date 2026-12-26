@@ -178,6 +178,8 @@ async fn refusals_say_what_is_wrong() {
         (400, refusal("hunter2"), "for an unknown reason"),
         (400, refusal("not_found"), "for an unknown reason"),
         (404, refusal("not_found"), "apkhaul needs an update"),
+        (403, refusal("access_denied"), "wants a login"),
+        (403, refusal("insufficient_scope"), "wants a login"),
         (403, json!({ "success": false }), "without a reason"),
         (403, json!(SECRET), "without a reason"),
         (200, json!({ "success": false }), "without a reason"),
@@ -192,10 +194,6 @@ async fn refusals_say_what_is_wrong() {
             } => assert_eq!(actual, status),
             other => panic!("{answer}: {other:?}"),
         }
-    }
-    for error in ["access_denied", "insufficient_scope"] {
-        let (error, _) = message(answered(Reply::new(403, refusal(error).to_string())).await);
-        assert!(matches!(error, Error::AuthRequired(_)), "{error:?}");
     }
 }
 

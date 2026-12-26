@@ -28,6 +28,11 @@ const CHUNK_LEN: usize = 1 << 20;
 /// Attribute of a v2 signature with the number of a later scheme that was used too.
 const STRIPPING_PROTECTION: u32 = 0xbeef_f00d;
 const PROOF_OF_ROTATION: u32 = 0x3ba0_6f8c;
+/// Capability of a replaced certificate: the package may update one that is signed with it. Android checks
+/// it in `verifySignatures` and `hasCertificateInternal`:
+/// <https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r4/services/core/java/com/android/server/pm/PackageManagerServiceUtils.java>,
+/// <https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r4/core/java/android/content/pm/SigningDetails.java>
+const INSTALLED_DATA: u32 = 1;
 /// Attribute of a v3 signature that has to come together with a v3.1 one.
 const ROTATION_MIN_SDK: u32 = 0x559f_8b02;
 
@@ -111,7 +116,7 @@ fn verify_v3(
     };
     if past
         .pop()
-        .is_some_and(|last| last.whole != signer.certificate.whole)
+        .is_some_and(|(last, _)| last.whole != signer.certificate.whole)
     {
         return Err(invalid("the proof of rotation is for another certificate"));
     }
@@ -119,7 +124,11 @@ fn verify_v3(
     verify_content(apk, block, &[signer])?;
     Ok(Some(Signers {
         current,
-        past: past.iter().map(Certificate::sha256).collect(),
+        past: past
+            .iter()
+            .filter(|(_, capabilities)| capabilities & INSTALLED_DATA != 0)
+            .map(|(certificate, _)| certificate.sha256())
+            .collect(),
     }))
 }
 
@@ -248,20 +257,20 @@ fn pairs(mut records: Reader<'_>) -> Result<Vec<(u32, &[u8])>> {
 }
 
 /// Verifies that the owner of each certificate has signed the next one. Returns all of them, the
-/// oldest first.
-fn verify_rotation(mut proof: Reader<'_>) -> Result<Vec<Certificate<'_>>> {
+/// oldest first, and what each one may still be used for.
+fn verify_rotation(mut proof: Reader<'_>) -> Result<Vec<(Certificate<'_>, u32)>> {
     proof.u32()?; // version
-    let mut certificates: Vec<Certificate<'_>> = Vec::new();
+    let mut certificates: Vec<(Certificate<'_>, u32)> = Vec::new();
     let mut known = HashSet::new();
     let mut algorithm_of_next = 0;
     while !proof.is_empty() {
         let mut level = proof.prefixed()?;
         let mut data = level.prefixed()?;
-        level.u32()?; // what the old certificate may still be used for
+        let capabilities = level.u32()?;
         let next = level.u32()?;
         let signature = level.prefixed()?.rest();
 
-        if let Some(previous) = certificates.last() {
+        if let Some((previous, _)) = certificates.last() {
             let algorithm = algorithm(algorithm_of_next).ok_or_else(|| {
                 Error::Unsupported("the signature algorithm in the proof of rotation".into())
             })?;
@@ -276,7 +285,7 @@ fn verify_rotation(mut proof: Reader<'_>) -> Result<Vec<Certificate<'_>>> {
         if !known.insert(certificate.whole) {
             return Err(invalid("a certificate is twice in the proof of rotation"));
         }
-        certificates.push(certificate);
+        certificates.push((certificate, capabilities));
         algorithm_of_next = next;
     }
     Ok(certificates)

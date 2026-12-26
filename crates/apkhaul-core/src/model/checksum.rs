@@ -32,7 +32,7 @@ impl ChecksumAlgorithm {
 }
 
 /// Checksum of a file. The text form is `sha256:<hex>`.
-#[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum Checksum {
     /// SHA-256 digest.
@@ -56,6 +56,14 @@ impl Checksum {
             ChecksumAlgorithm::Md5 => decode_hex(hex).map(Self::Md5),
         }
         .ok_or_else(|| Error::Parse(format!("not a {} digest: {hex:?}", algorithm.as_str())))
+    }
+
+    /// Reads SHA-256 of a certificate the way that tools print it: in hexadecimal, perhaps with spaces or
+    /// colons between the digits, or in the text form of a checksum.
+    pub(crate) fn from_fingerprint(text: &str) -> Result<Self> {
+        let text = text.trim();
+        let digits = text.strip_prefix("sha256:").unwrap_or(text);
+        Self::from_hex(ChecksumAlgorithm::Sha256, &digits.replace([' ', ':'], ""))
     }
 
     /// Hash function that produced the digest.

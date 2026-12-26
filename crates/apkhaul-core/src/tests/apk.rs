@@ -20,6 +20,10 @@ use crate::model::Checksum;
 pub(crate) const V2: u32 = 0x7109_871a;
 pub(crate) const V3: u32 = 0xf053_68c0;
 pub(crate) const V3_1: u32 = 0x1b93_ad61;
+/// Attribute of a v3 signer with the keys that it replaced.
+pub(crate) const PROOF_OF_ROTATION: u32 = 0x3ba0_6f8c;
+/// What a replaced key may still be used for, as `apksigner` writes it by default.
+const CAPABILITIES: u32 = 0x17;
 
 /// Resource IDs of the attributes in the namespace `android`.
 pub(crate) const VERSION_CODE: u32 = 0x0101_021b;
@@ -117,17 +121,72 @@ fn string_pool(strings: &[&str], utf8: bool) -> Vec<u8> {
     chunk(0x0001, &header, &body)
 }
 
-/// Manifest of `org.example.app` 1.2 with version code 7.
-pub(crate) fn manifest(split: Option<&str>) -> Vec<u8> {
-    let mut attributes = vec![
-        (VERSION_CODE, "versionCode", Value::Number(7)),
-        (0, "package", Value::Text("org.example.app")),
-    ];
-    match split {
-        None => attributes.push((VERSION_NAME, "versionName", Value::Text("1.2"))),
-        Some(split) => attributes.push((0, "split", Value::Text(split))),
+/// An APK to build. By default it is the base APK of `org.example.app` 1.2 with version code 7, without
+/// native code and signed with one key.
+#[derive(Clone)]
+pub(crate) struct Apk {
+    pub(crate) package: &'static str,
+    pub(crate) version_code: u32,
+    pub(crate) version_name: Option<Value<'static>>,
+    pub(crate) split: Option<&'static str>,
+    pub(crate) abis: &'static [&'static str],
+    pub(crate) signatures: Vec<(u32, Vec<SchemeSigner>)>,
+}
+
+impl Default for Apk {
+    fn default() -> Self {
+        Self {
+            package: "org.example.app",
+            version_code: 7,
+            version_name: Some(Value::Text("1.2")),
+            split: None,
+            abis: &[],
+            signatures: vec![(V2, vec![SchemeSigner::v2(&P256, 0x0201)])],
+        }
     }
-    xml("manifest", &attributes, true)
+}
+
+impl Apk {
+    pub(crate) fn split(name: &'static str) -> Self {
+        Self {
+            version_name: None,
+            split: Some(name),
+            ..Self::default()
+        }
+    }
+
+    fn manifest(&self) -> Vec<u8> {
+        let code = Value::Number(self.version_code);
+        let mut attributes = vec![
+            (VERSION_CODE, "versionCode", code),
+            (0, "package", Value::Text(self.package)),
+        ];
+        attributes.extend(
+            self.version_name
+                .map(|name| (VERSION_NAME, "versionName", name)),
+        );
+        attributes.extend(self.split.map(|name| (0, "split", Value::Text(name))));
+        xml("manifest", &attributes, true)
+    }
+
+    /// The files in it.
+    pub(crate) fn zip(&self) -> Zip {
+        let zip = Zip::new()
+            .deflated("AndroidManifest.xml", self.manifest())
+            .stored("classes.dex", "code");
+        self.abis.iter().fold(zip, |zip, abi| {
+            zip.stored(format!("lib/{abi}/liba.so"), "code")
+        })
+    }
+
+    pub(crate) fn build(&self) -> Vec<u8> {
+        sign(&self.zip().build(), &self.signatures)
+    }
+}
+
+/// Manifest of the default [`Apk`] or a split of it.
+pub(crate) fn manifest(split: Option<&'static str>) -> Vec<u8> {
+    split.map_or_else(Apk::default, Apk::split).manifest()
 }
 
 /// A key with a certificate for it.
@@ -316,12 +375,25 @@ impl SchemeSigner {
 
 /// Proof that each key was replaced by the next one.
 pub(crate) fn proof_of_rotation(keys: &[(&'static Key, u32)]) -> Vec<u8> {
-    edited_proof_of_rotation(keys, |_| ())
+    build_proof(keys, CAPABILITIES, |_| ())
+}
+
+/// Proof in which the replaced keys have only these capabilities left.
+pub(crate) fn proof_with_capabilities(keys: &[(&'static Key, u32)], capabilities: u32) -> Vec<u8> {
+    build_proof(keys, capabilities, |_| ())
 }
 
 /// Proof with changes to the data about each key before it is signed.
 pub(crate) fn edited_proof_of_rotation(
     keys: &[(&'static Key, u32)],
+    edit: impl Fn(&mut Vec<u8>),
+) -> Vec<u8> {
+    build_proof(keys, CAPABILITIES, edit)
+}
+
+fn build_proof(
+    keys: &[(&'static Key, u32)],
+    capabilities: u32,
     edit: impl Fn(&mut Vec<u8>),
 ) -> Vec<u8> {
     let mut proof = le32(&[1]);
@@ -334,7 +406,7 @@ pub(crate) fn edited_proof_of_rotation(
             previous.map_or_else(Vec::new, |(key, algorithm)| key.sign(algorithm, &data));
         proof.extend(prefixed(&[
             &prefixed(&[&data]),
-            &le32(&[0, *algorithm]),
+            &le32(&[capabilities, *algorithm]),
             &prefixed(&[&signature]),
         ]));
         previous = Some((key, *algorithm));

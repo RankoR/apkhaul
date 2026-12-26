@@ -18,6 +18,9 @@ const SIGNATURE: &str = "38918a453d07199354f8b19af05ec6562ced5788";
 /// An answer has a few short lines.
 const MAX_ANSWER: usize = 64 << 10;
 
+/// How Google rejects a token or an email.
+const REJECTED: [StatusCode; 2] = [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN];
+
 /// Credentials that a login starts with.
 #[derive(Clone, Debug)]
 pub(super) enum Account {
@@ -112,10 +115,9 @@ pub(super) async fn exchange_at(
         .header(APP, PLAY_SERVICES)
         .header(CONTENT_TYPE, FORM)
         .body(Serializer::new(String::new()).extend_pairs(form).finish());
-    let refusals = [StatusCode::FORBIDDEN];
     let response = api
         .sign_in
-        .fetch_with_refusals(request, MAX_ANSWER, &refusals)
+        .fetch_with_refusals(request, MAX_ANSWER, &REJECTED)
         .await?;
     Ok(token(&response, "Token", "OAuth token")?)
 }
@@ -129,10 +131,9 @@ pub(super) async fn request_auth_token(
     aas_token: &Secret,
 ) -> Result<Secret, Failure> {
     let request = auth_token_request(api, device, device_id, email, aas_token)?;
-    let refusals = [StatusCode::FORBIDDEN];
     let response = api
         .sign_in
-        .fetch_with_refusals(request, MAX_ANSWER, &refusals)
+        .fetch_with_refusals(request, MAX_ANSWER, &REJECTED)
         .await?;
     token(&response, "Auth", "AAS token")
 }
@@ -185,14 +186,23 @@ fn token(response: &Response, name: &str, sent: &str) -> Result<Secret, Failure>
         let mut pairs = body.lines().filter_map(|line| line.split_once('='));
         pairs.find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value))
     };
-    if response.status == StatusCode::FORBIDDEN || value("Error").is_some() {
+    if REJECTED.contains(&response.status) || value("Error").is_some() {
         let reason = match value("Error") {
             Some("BadAuthentication") => {
                 return Err(Failure::Rejected(format!(
                     "Google rejects the {sent}: it is wrong, expired, or of another account"
                 )));
             }
-            // It may concern the account or be a passing problem. We know of no list for this endpoint.
+            // By its name, a passing problem and nothing that the user can correct.
+            Some("ServiceUnavailable") => {
+                return Err(Error::Http {
+                    status: Some(response.status.as_u16()),
+                    message: format!("Google can't check the {sent} at the moment"),
+                    source: None,
+                }
+                .into());
+            }
+            // It may concern the account. We know of no list of the codes for this endpoint.
             Some(code) if code.len() <= 40 && code.bytes().all(|it| it.is_ascii_alphabetic()) => {
                 format!("the account may need attention in a browser ({code})")
             }

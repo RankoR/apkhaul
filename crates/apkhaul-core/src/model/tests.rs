@@ -288,3 +288,31 @@ fn country_is_a_code_in_capital_letters() {
         assert!(matches!(result, Err(Error::Parse(_))), "{result:?}");
     }
 }
+
+#[test]
+fn query_is_checked_without_a_store() {
+    let query = |region: Option<&str>, locale: Option<&str>| ResolveQuery {
+        region: region.map(str::to_owned),
+        locale: locale.map(str::to_owned),
+        ..ResolveQuery::default()
+    };
+
+    query(None, None).validate().unwrap();
+    query(Some("de"), Some("pt-BR")).validate().unwrap();
+    for (region, locale) in [(Some("DEU"), None), (None, Some("german"))] {
+        let result = query(region, locale).validate();
+        assert!(matches!(result, Err(Error::Parse(_))), "{result:?}");
+    }
+}
+
+#[test]
+fn trust_level_has_the_same_name_everywhere() {
+    for level in [
+        TrustLevel::ThirdPartyUntrusted,
+        TrustLevel::ThirdPartyTrusted,
+        TrustLevel::OfficialStore,
+        TrustLevel::VerifiedOfficial,
+    ] {
+        assert_eq!(serde_json::to_value(level).unwrap(), level.to_string());
+    }
+}

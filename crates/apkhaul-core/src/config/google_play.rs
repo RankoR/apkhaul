@@ -35,6 +35,12 @@ pub struct GooglePlayConfig {
     pub include_additional_files: bool,
 }
 
+impl GooglePlayConfig {
+    pub(crate) const fn has_token(&self) -> bool {
+        self.aas_token.is_some() || self.auth_token.is_some()
+    }
+}
+
 /// Options that only Google Play has, see [`GooglePlayConfig`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[expect(missing_docs, reason = "documented in GooglePlayConfig")]

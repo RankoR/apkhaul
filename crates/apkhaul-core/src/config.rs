@@ -5,6 +5,7 @@
 //!
 //! | File | Environment | Default |
 //! | --- | --- | --- |
+//! | `sources` | `APKHAUL_SOURCES` | see [`registry`](crate::registry) |
 //! | `network.proxy` | `APKHAUL_PROXY` | the system proxy |
 //! | `network.connect_timeout_secs` | `APKHAUL_CONNECT_TIMEOUT_SECS` | 10 |
 //! | `network.read_timeout_secs` | `APKHAUL_READ_TIMEOUT_SECS` | 30 |
@@ -39,6 +40,9 @@
 //! `~/.config` elsewhere, unless `APKHAUL_CONFIG` or the caller names another one. A misspelled
 //! key, store, or `APKHAUL_` variable is an error, because ignoring one could mean, for example,
 //! connecting without the proxy.
+//!
+//! `sources` is the list of the stores to ask, in this order. The variable has their IDs with commas
+//! between them. A higher layer replaces the whole list.
 //!
 //! A table `repositories.<id>` adds an F-Droid repository as a store with this ID, which can then have
 //! a table in `stores` too. It needs the address and the fingerprint of the signing key. For a
@@ -95,6 +99,9 @@ const DEFAULT_USER_AGENT: &str = concat!("apkhaul/", env!("CARGO_PKG_VERSION"));
 /// Effective configuration.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Config {
+    /// IDs of the stores to ask, in this order. Without it, the
+    /// [`registry`](crate::registry) decides.
+    pub sources: Option<Vec<String>>,
     /// Options shared by all requests.
     pub network: NetworkConfig,
     /// Options of single stores by [`Store::id`](crate::store::Store::id).
@@ -175,12 +182,12 @@ impl Config {
         let repositories = Repository::all(&config)?;
         let mut known: BTreeSet<_> = store_ids.iter().copied().collect();
         known.extend(repositories.iter().map(Repository::id));
-        if let Some(id) = config.stores.keys().find(|id| !known.contains(id.as_str())) {
-            let known: Vec<_> = known.into_iter().collect();
-            return Err(Error::InvalidConfig(format!(
-                "unknown store {id:?}, expected one of {}",
-                known.join(", ")
-            )));
+        let mut named = config.stores.keys().chain(config.sources.iter().flatten());
+        if let Some(id) = named.find(|id| !known.contains(id.as_str())) {
+            return Err(unknown_store(id, known));
+        }
+        if config.sources.as_ref().is_some_and(Vec::is_empty) {
+            return Err(Error::InvalidConfig("the list of sources is empty".into()));
         }
         let is_store = |id: &str| store_ids.contains(&id);
         let mut added = config.repositories.keys();
@@ -206,6 +213,7 @@ impl Config {
 impl From<ConfigLayer> for Config {
     fn from(layer: ConfigLayer) -> Self {
         let ConfigLayer {
+            sources,
             network,
             stores,
             repositories,
@@ -215,6 +223,7 @@ impl From<ConfigLayer> for Config {
             xiaomi_getapps,
         } = layer;
         Self {
+            sources,
             network: NetworkConfig {
                 proxy: network.proxy,
                 connect_timeout_secs: network
@@ -262,6 +271,14 @@ impl Default for Config {
     fn default() -> Self {
         ConfigLayer::default().into()
     }
+}
+
+pub(crate) fn unknown_store<'a>(id: &str, known: impl IntoIterator<Item = &'a str>) -> Error {
+    let known: Vec<_> = known.into_iter().collect();
+    Error::InvalidConfig(format!(
+        "unknown store {id:?}, expected one of {}",
+        known.join(", ")
+    ))
 }
 
 /// Directory for data that can be downloaded again: `apkhaul` in `%LOCALAPPDATA%` on Windows and in

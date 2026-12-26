@@ -19,6 +19,8 @@ pub mod http;
 mod json;
 pub mod model;
 mod protobuf;
+pub mod registry;
+pub mod resolver;
 pub mod store;
 pub mod stores;
 

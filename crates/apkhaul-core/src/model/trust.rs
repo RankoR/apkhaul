@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// How far a source is trusted to deliver what the developer published.
@@ -14,4 +16,26 @@ pub enum TrustLevel {
     OfficialStore,
     /// A source whose index signature and file checksums are verified.
     VerifiedOfficial,
+}
+
+impl TrustLevel {
+    /// Lowest level that is accepted unless somebody asks for another one.
+    pub const DEFAULT_MINIMUM: Self = Self::ThirdPartyTrusted;
+
+    /// Name of the level, as in the JSON form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ThirdPartyUntrusted => "third_party_untrusted",
+            Self::ThirdPartyTrusted => "third_party_trusted",
+            Self::OfficialStore => "official_store",
+            Self::VerifiedOfficial => "verified_official",
+        }
+    }
+}
+
+impl fmt::Display for TrustLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }

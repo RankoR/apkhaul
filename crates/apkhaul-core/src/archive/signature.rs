@@ -17,7 +17,7 @@ use crate::{Error, Result};
 pub(super) struct Signers {
     /// In ascending order.
     pub(super) current: Vec<Checksum>,
-    /// Certificates that the current one replaced, the oldest first.
+    /// Certificates that the current one replaced and whose packages it may update, the oldest first.
     pub(super) past: Vec<Checksum>,
 }
 

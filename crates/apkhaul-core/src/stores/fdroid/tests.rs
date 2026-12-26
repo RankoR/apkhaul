@@ -363,6 +363,25 @@ async fn failure_of_the_repository_is_not_a_missing_package() {
 }
 
 #[tokio::test]
+async fn added_repository_may_need_an_account() {
+    let entry = Files::v2(1, &json!({})).0.remove(0).1;
+    // The answer to the first request, and that to the second one for the index.
+    for replies in [[401, 401], [200, 401]] {
+        let entry = entry.clone();
+        let server = Server::start(move |number, _| match replies[number] {
+            200 => Reply::new(200, entry.clone()),
+            status => Reply::new(status, "hunter2"),
+        })
+        .await;
+
+        let error = latest(&store(&[&server], None)).await.unwrap_err();
+
+        assert!(matches!(error, Error::AuthRequired(_)), "{error:?}");
+        assert!(error.to_string().contains("test"), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn unchanged_index_comes_from_the_cache() {
     let dir = tempfile::tempdir().unwrap();
     // The directory doesn't exist yet.
