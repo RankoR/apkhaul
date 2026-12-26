@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories = ["command-line-utilities"]
+# They need files of apkhaul-core that a package can't have.
+exclude = ["tests/"]
 
 [[bin]]
 name = "apkhaul"
