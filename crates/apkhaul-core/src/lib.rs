@@ -24,6 +24,7 @@ mod play_website;
 mod protobuf;
 pub mod registry;
 pub mod resolver;
+pub mod search;
 pub mod signers;
 pub mod store;
 pub mod stores;

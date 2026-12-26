@@ -57,6 +57,9 @@ cargo install --locked --path apkhaul/crates/apkhaul-cli
 ## Usage
 
 ```sh
+# The package ID of an app, by its name
+apkhaul search firefox
+
 # A certain version, by its versionName or its versionCode
 apkhaul download org.fdroid.fdroid@2.0.2
 apkhaul download org.fdroid.fdroid@code:2000052
@@ -84,6 +87,25 @@ apkhaul verify app.apk
 `apkhaul help download` explains all options. If a download is interrupted, the next run continues it. Existing files stay as they are unless you add `--overwrite`.
 
 [Configuration](https://github.com/RankoR/apkhaul/blob/main/docs/config.md) describes the configuration file and the environment variables, and also lists of packages, names of files, JSON output, and exit codes.
+
+### Search
+
+A download needs a package ID. `search` finds it on Google Play, without an account:
+
+```console
+$ apkhaul search firefox --limit 3
+PACKAGE                   INSTALLS      TITLE                           DEVELOPER
+org.mozilla.firefox       500,000,000+  Firefox Fast & Private Browser  Mozilla
+org.mozilla.focus         10,000,000+   Firefox Focus: No Fuss Browser  Mozilla
+org.mozilla.firefox_beta  10,000,000+   Firefox Beta for Testers        Mozilla
+```
+
+- The order is that of Google Play. The first result is often another app than the one you meant, so compare the title and the developer. apkhaul never chooses one for you.
+- Only free apps are shown. If the app you meant isn't free, you see only others, even with a similar name.
+- `--region` and `--locale` choose the country and the language. The default is English in the USA, and an app that isn't available there may be missing.
+- Apps that are only in other stores aren't found.
+
+Scripts and AI agents should use `--format json`. [JSON](https://github.com/RankoR/apkhaul/blob/main/docs/config.md#json) describes the fields, and [exit codes](https://github.com/RankoR/apkhaul/blob/main/docs/config.md#exit-codes) says how to tell an empty result from a failure.
 
 ### Stores that need your consent
 

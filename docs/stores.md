@@ -20,7 +20,7 @@ A store is passed over if it can't do what an option asks for:
 - `--locale`: `aptoide`,
 - `--all-variants`: `google-play`, `galaxy-store`, and `xiaomi-getapps`.
 
-Only Google Play needs an account. Except for the F-Droid repositories, the stores have no public API: apkhaul sends the requests that their apps or websites send, and each of them can stop working any day. If a store answers with a CAPTCHA or another anti-bot page, apkhaul reports that it is blocked and doesn't try to get around it.
+Only Google Play needs an account. Except for the F-Droid repositories, the stores have no public API: apkhaul sends the requests that their apps or websites send, and each of them can stop working any day. If a store answers with a CAPTCHA or another anti-bot page, apkhaul reports that it is blocked and doesn't try to get around it. Only for the [website of Google Play](#google-play), it reports a rate limit instead.
 
 ## Order
 
@@ -87,7 +87,9 @@ The latest version is the one that F-Droid's own client offers for a new install
 
 Level `official_store`. Only free apps are supported.
 
-It needs a Google account, which takes part in every request, so consider one that you use for nothing else. To get a token for it:
+`apkhaul search` and the lookup of [signers](#signers) only read the website, which needs no account. They have the proxy and the interval of this store, whether it is configured or not. A search tells Google the name that you look for. If Google wants a CAPTCHA to be solved, apkhaul reports a rate limit, because it can't tell the two apart there.
+
+A download needs a Google account, which takes part in every request, so consider one that you use for nothing else. To get a token for it:
 
 1. Open <https://accounts.google.com/EmbeddedSetup> in a browser, sign in, and copy the value of the cookie `oauth_token`. It works only once.
 2. Run `apkhaul auth google-play <email>` and paste the value. The command prints an AAS token.

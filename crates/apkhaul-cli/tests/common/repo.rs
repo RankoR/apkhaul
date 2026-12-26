@@ -68,6 +68,11 @@ impl Server {
         Self { port, requests }
     }
 
+    /// The URL without a path.
+    pub fn address(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
     /// The paths that were requested so far.
     pub fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()

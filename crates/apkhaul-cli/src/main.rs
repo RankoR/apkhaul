@@ -40,6 +40,9 @@ async fn run(cli: Cli) -> Result<Exit, Failure> {
         Command::Versions { packages, search } => {
             return commands::versions::versions(&config, packages, &search, output).await;
         }
+        Command::Search(args) => {
+            return commands::search::search(&config, &args, output).await;
+        }
         Command::Sources => format.print(&commands::sources::sources(&config)?)?,
         Command::Auth(AuthCommand::GooglePlay { email }) => {
             format.print(&commands::auth::google_play(&config, &email).await?)?;

@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod download;
 mod packages;
+pub mod search;
 pub mod sources;
 pub mod verify;
 pub mod versions;
